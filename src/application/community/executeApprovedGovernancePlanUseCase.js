@@ -7,8 +7,18 @@ const { assertGovernancePlanExecutionGateway } = require('./ports/GovernancePlan
 
 function now() { return new Date().toISOString(); }
 function failure(code, detail = null) { return Object.freeze({ code, detail }); }
-function matches(current, expected) { if (!expected) return true; return (!expected.id || current?.id === expected.id) && (!expected.type || current?.type === expected.type) && (!expected.name || current?.name === expected.name) && (!expected.parentId || current?.parentId === expected.parentId); }
-function postMatches(operation, current) { const expected = operation.expectedSnapshot || {}; if (!current) return false; if (expected.type && current.type !== expected.type) return false; if (expected.name && current.name !== expected.name) return false; if (expected.parentCanonicalKey && current.parentCanonicalKey && current.parentCanonicalKey !== expected.parentCanonicalKey) return false; return true; }
+function stable(value) { if (Array.isArray(value)) return value.map(stable).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))); if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])); return value; }
+function same(value, expected) { return JSON.stringify(stable(value)) === JSON.stringify(stable(expected)); }
+function matches(current, expected, requiredId = null) {
+  if (!expected || !current) return !expected && Boolean(current);
+  if (requiredId !== null && current.id !== requiredId) return false;
+  for (const key of ['id', 'type', 'name', 'parentId', 'parentCanonicalKey', 'canonicalKey', 'permissionSummary']) {
+    if (!Object.prototype.hasOwnProperty.call(expected, key)) continue;
+    if (!Object.prototype.hasOwnProperty.call(current, key) || !same(current[key], expected[key])) return false;
+  }
+  return true;
+}
+function postMatches(operation, current, resourceId) { return matches(current, operation.expectedSnapshot || {}, resourceId); }
 function isIrreversible(operation) { return [ApprovedOperationType.DELETE_CHANNEL, ApprovedOperationType.DELETE_CATEGORY].includes(operation.type); }
 function transactionId(plan) { return `gov-tx-${plan.planFingerprint}-${Date.now()}`; }
 async function invoke(gateway, operation, guildId, createdIds) {
@@ -81,7 +91,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         const resourceId = operation.resourceId || createdIds.get(operation.canonicalTargetKey) || null;
         const before = resourceId ? await mutationGateway.readResourceState({ guildId, resourceId }) : null;
         const expectedBefore = expectedStates.get(resourceId) || operation.currentSnapshot;
-        if (operation.resourceId && !matches(before, expectedBefore)) throw Object.assign(new Error('precondition'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, operation });
+        if (operation.resourceId && !matches(before, expectedBefore, operation.resourceId)) throw Object.assign(new Error('precondition'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, operation });
         if (isIrreversible(operation)) {
           if (isProtectedResource(before || {})) throw Object.assign(new Error('protected'), { code: GovernanceExecutionFailure.PROTECTED_RESOURCE, operation });
           if (operation.type === ApprovedOperationType.DELETE_CATEGORY && (await mutationGateway.readInventory({ guildId })).some((resource) => resource.parentId === resourceId)) throw Object.assign(new Error('children'), { code: GovernanceExecutionFailure.UNEXPECTED_CHILD_RESOURCE, operation });
@@ -92,7 +102,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         if ([ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(operation.type)) createdIds.set(operation.canonicalTargetKey, resultingResourceId);
         const after = await mutationGateway.readResourceState({ guildId, resourceId: resultingResourceId });
         if (isIrreversible(operation) && after) throw Object.assign(new Error('delete postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
-        if (!isIrreversible(operation) && !postMatches(operation, after)) throw Object.assign(new Error('postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
+        if (!isIrreversible(operation) && !postMatches(operation, after, resultingResourceId)) throw Object.assign(new Error('postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
         expectedStates.set(resultingResourceId, operation.expectedSnapshot || expectedBefore);
         const operationResult = Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.SUCCEEDED, startedAt: now(), finishedAt: now(), resultingResourceId }); operationResults.push(operationResult); completed.push({ operation, resourceId: resultingResourceId, before, after }); transactionStore.updateTransaction({ transactionId: id, patch: { operations: [...operationResults] } });
       }

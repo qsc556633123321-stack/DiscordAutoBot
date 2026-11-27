@@ -680,6 +680,13 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-27: Kuro AI V1 continued hardening: Governance execution preconditions
+and postconditions now compare every represented resource field exactly;
+synthetic desired snapshots retain their display name and canonical identity.
+Expected fields that are absent from the live resource now fail closed. The
+production-shaped execution simulation remains green. This does not complete
+the outstanding persistent-session, public execution-entry, crash-recovery,
+or backup/restore blockers.
 2026-11-27: Kuro AI V1 local hardening checkpoint: Dashboard Discord access is
 REST-only (no second Gateway client); OAuth state and server-side Guild checks
 have local tests; Governance JSON reads fail closed; and execution has stronger
