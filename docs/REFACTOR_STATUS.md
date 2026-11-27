@@ -1,19 +1,22 @@
 # DiscordAutoBot Refactor Status
 
 ## Current Phase
-KU HUB Production Release Readiness / Sprint 06 paused
+Kuro AI Project Foundation / Major Release 1 hardening
 
 ## Overall Progress
-Estimated local refactor progress: 97%. The major-release candidate now has a
+Estimated local refactor progress: 97%. The major-release candidate has a
 reviewed immutable fixture plan, explicit deletion and permission manifests,
-transaction failure coverage, a re-preview reconciliation gate, and a
-read-only operator checklist. This does not itself deploy or enable governance
-execution.
+transaction failure coverage, a re-preview reconciliation gate, and a read-only
+operator checklist. Governance plan fingerprints now bind schema version and
+Guild identity; execution confirmations bind plan, Guild, and actor. This does
+not deploy or enable governance execution.
 
-Deployment readiness is **NO-GO** for a Dashboard/API production release until
-an approved deployment design prevents a second Discord Gateway client from
-using the production Bot token. The current Vultr Bot-only deployment remains
-the pre-KU-HUB runtime baseline for Dashboard/API purposes.
+Release status is **MAJOR_RELEASE_BLOCKED**. Dashboard/API deployment remains
+NO-GO until its topology cannot create a second Discord Gateway client and every
+Guild-scoped route has server-side management authorization. Governance execution
+also remains disabled pending the mutation-safety blockers recorded below. The
+Kuro target architecture is documented, but Adaptive AI Core and Desktop
+Companion are not implemented.
 
 ## Product Feature Progress
 - Server Governance v1: PHASE_1_MODEL_READY. The pure model, read-only inventory
@@ -70,6 +73,16 @@ the pre-KU-HUB runtime baseline for Dashboard/API purposes.
   the caller's specific game roles. Category permission wiring remains out of scope.
 
 ## Latest Completed
+- Kuro AI Project Foundation: product vision, modular-monolith architecture,
+  roadmap, current-state, data/memory/learning/security/API/test/deployment
+  boundaries, and ADR are documented. These documents deliberately separate
+  target capabilities from current implementation. No Vultr, Discord, Supabase,
+  or credential operation occurred.
+- Governance execution binding hardening: new immutable plans include schema
+  version and Guild ID in their fingerprint; execution verifies plan Guild
+  equality; confirmation tokens bind plan, Guild, and actor. Existing stored
+  schema-v1 plans are read-only legacy records and must be recompiled before any
+  future execution review.
 - KU HUB Production Release Readiness: repository-only review, isolated
   read-only rollout runbook, protected Dashboard write routes, and a production
   session-secret guard are complete. No Vultr connection, deployment, PM2
@@ -555,8 +568,10 @@ the pre-KU-HUB runtime baseline for Dashboard/API purposes.
 ## Deployment Status
 - Local refactor: In progress
 - GitHub: Current development source
-- Vultr production: Refactored Discord Bot deployed at `b484f77565d29db76ba867c7c6de61d23708987b`
-- Refactored production deployment: Complete; dashboard/API remains intentionally undeployed
+- Vultr production: Pre-refactor legacy version unless separately verified by an
+  explicitly authorized live audit
+- Refactored production deployment: No deployment action occurred in this slice;
+  Dashboard/API remains intentionally undeployed
 
 ## Deployment Readiness
 Bot-only deployment remains historical at the recorded SHA. The KU HUB
@@ -601,6 +616,15 @@ risk and requires fresh administrator-only Vultr confirmation of process,
 backup, OAuth, HTTPS, session, and data-source state. Supabase remains
 unapplied and must display `DATABASE_NOT_READY`.
 
+Major Release 1 is additionally blocked from enabling Governance execution:
+new private resources can be created before overwrite reconciliation, execution
+postconditions do not yet verify parent/permission state, governance JSON reads
+fall back to empty data on read/parse errors, file locks are not cross-process,
+and rollback needs an external-change guard. OAuth `state` validation and a
+uniform server-side Guild authorization boundary remain required before a
+Dashboard/API release. These are release blockers, not claims of active
+production faults.
+
 KU HUB relational migration remains unapplied. Snapshot persistence is local
 atomic JSON only; it has no multi-process coordination and no Supabase snapshot,
 plan, action, or audit repository. An administrator approval-to-execution
@@ -640,6 +664,10 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-27: Kuro AI Foundation documentation and Major Release 1 security
+review added. Governance plan fingerprints now bind schema/Guild and execution
+confirmation binds plan/Guild/actor. Release status is MAJOR_RELEASE_BLOCKED;
+no deployment, Discord, Supabase, Vultr, PM2, or credential action occurred.
 2026-10-25: KU HUB Production Release Readiness completed from repository
 evidence only. Dashboard write routes are default-denied, production requires
 a non-development session secret, and the first read-only Dashboard rollout is

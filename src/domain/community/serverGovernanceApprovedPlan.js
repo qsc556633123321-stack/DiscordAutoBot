@@ -1,6 +1,6 @@
 const { fingerprint, resourceFingerprint } = require('./serverGovernanceExecutionPolicy');
 
-const APPROVED_PLAN_SCHEMA_VERSION = 1;
+const APPROVED_PLAN_SCHEMA_VERSION = 2;
 const ApprovedPlanStatus = Object.freeze({ BLOCKED: 'BLOCKED', READY_FOR_EXECUTION_REVIEW: 'READY_FOR_EXECUTION_REVIEW', NO_CHANGES: 'NO_CHANGES' });
 const ApprovedOperationType = Object.freeze({ CREATE_CATEGORY: 'CREATE_CATEGORY', CREATE_CHANNEL: 'CREATE_CHANNEL', RENAME_RESOURCE: 'RENAME_RESOURCE', MOVE_RESOURCE: 'MOVE_RESOURCE', UPDATE_PERMISSIONS: 'UPDATE_PERMISSIONS', DELETE_CHANNEL: 'DELETE_CHANNEL', DELETE_CATEGORY: 'DELETE_CATEGORY' });
 const RollbackClass = Object.freeze({ REVERSIBLE: 'REVERSIBLE', PARTIALLY_REVERSIBLE: 'PARTIALLY_REVERSIBLE', IRREVERSIBLE: 'IRREVERSIBLE' });
@@ -27,15 +27,16 @@ function createApprovedGovernancePlan({ guildId, compiledAt, compiledBy, invento
   // irreversible deletes cannot move ahead of reversible work by identifier.
   const normalizedOperations = [...operations];
   const logical = normalizedOperations.map(({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence }) => ({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence }));
-  const planFingerprint = fingerprint({ inventory, desired, decisions, operations: logical });
+  const planFingerprint = fingerprint({ schemaVersion: APPROVED_PLAN_SCHEMA_VERSION, guildId, inventory, desired, decisions, operations: logical });
   const status = blockedReasons.length ? ApprovedPlanStatus.BLOCKED : normalizedOperations.length ? ApprovedPlanStatus.READY_FOR_EXECUTION_REVIEW : ApprovedPlanStatus.NO_CHANGES;
   const summary = normalizedOperations.reduce((result, operation) => ({ ...result, [operation.type]: (result[operation.type] || 0) + 1 }), {});
   return Object.freeze({ schemaVersion: APPROVED_PLAN_SCHEMA_VERSION, guildId, compiledAt, compiledBy, inventoryFingerprint: inventory, desiredStateFingerprint: desired, decisionSetFingerprint: decisions, planFingerprint, summary: Object.freeze(summary), operations: Object.freeze(normalizedOperations), blockedReasons: Object.freeze([...new Set(blockedReasons)].sort()), status });
 }
 function isApprovedPlanFingerprintValid(plan) {
   if (!plan) return false;
+  if (plan.schemaVersion !== APPROVED_PLAN_SCHEMA_VERSION) return false;
   const operations = (plan.operations || []).map(({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence }) => ({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence }));
-  return plan.planFingerprint === fingerprint({ inventory: plan.inventoryFingerprint, desired: plan.desiredStateFingerprint, decisions: plan.decisionSetFingerprint, operations });
+  return plan.planFingerprint === fingerprint({ schemaVersion: plan.schemaVersion, guildId: plan.guildId, inventory: plan.inventoryFingerprint, desired: plan.desiredStateFingerprint, decisions: plan.decisionSetFingerprint, operations });
 }
 function verifyApprovedGovernancePlan({ plan, freshInventory, currentDesiredState, currentDecisions } = {}) {
   const blockers = [];

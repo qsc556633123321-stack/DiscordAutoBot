@@ -1,14 +1,18 @@
-# Discord Community OS Bot
+# Kuro AI / Discord Community OS
 
 Discord.js v14 community management bot for the 科幻基地 Discord server.
 
-The project is now on **Project Architecture V2**:
+DiscordAutoBot is the maintained Discord-community foundation for **Kuro AI —
+Cross-Platform Adaptive AI Assistant**. The current repository is not yet a
+personal-memory, learning, agent, or desktop-companion system; those are planned
+capabilities with explicit safety boundaries.
+
+The project is on **Project Architecture V2**:
 
 - Command Router is complete.
 - Main command surface is consolidated to 7 command groups plus 65 legacy aliases.
 - Circular dependencies are currently 0.
-- Active Architecture Score is 84 / 100.
-- Previous baseline before legacy-score separation was 76 / 100.
+- Active Architecture Score is 100 / 100.
 - Legacy code is still present and tracked through a staged burn-down plan.
 
 ## Install
@@ -75,3 +79,8 @@ npm run report:commands
 - [Voice System](docs/VOICE_SYSTEM.md)
 - [Operations](docs/OPERATIONS.md)
 - [Refactor Audit](docs/REFACTOR_AUDIT.md)
+- [Kuro AI Product Vision](docs/PRODUCT_VISION.md)
+- [Kuro AI Current State](docs/CURRENT_STATE.md)
+- [Kuro AI Roadmap](docs/MASTER_ROADMAP.md)
+- [Kuro AI Architecture](docs/SYSTEM_ARCHITECTURE.md)
+- [Kuro AI Security Policy](docs/SECURITY_POLICY.md)

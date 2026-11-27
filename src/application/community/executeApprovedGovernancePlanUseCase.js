@@ -45,9 +45,10 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
     const abort = (code) => createExecutionReceipt({ transactionId: null, guildId, planFingerprint: plan?.planFingerprint || null, actorId, startedAt, finishedAt: now(), status: GovernanceTransactionState.ABORTED, finalVerification: failure(code) });
     if (!executionEnabled) return abort(GovernanceExecutionFailure.FEATURE_DISABLED);
     if (!plan || plan.status !== ApprovedPlanStatus.READY_FOR_EXECUTION_REVIEW) return abort(GovernanceExecutionFailure.PLAN_STALE);
+    if (plan.guildId !== guildId) return abort(GovernanceExecutionFailure.PLAN_GUILD_MISMATCH);
     if (!isApprovedPlanFingerprintValid(plan)) return abort(GovernanceExecutionFailure.PLAN_INTEGRITY_FAILED);
     if (planRecord.storageStatus !== 'ACTIVE') return abort(GovernanceExecutionFailure.PLAN_SUPERSEDED);
-    if (confirmation !== requiredConfirmation(plan.planFingerprint)) return abort(GovernanceExecutionFailure.CONFIRMATION_MISMATCH);
+    if (confirmation !== requiredConfirmation({ planFingerprint: plan.planFingerprint, guildId, actorId })) return abort(GovernanceExecutionFailure.CONFIRMATION_MISMATCH);
     if (transactionStore.findSucceededPlan({ guildId, planFingerprint: plan.planFingerprint })) return abort(GovernanceExecutionFailure.PLAN_ALREADY_EXECUTED);
     if (transactionStore.findActiveTransaction({ guildId })) return abort(GovernanceExecutionFailure.EXECUTION_LOCKED);
     const freshInventory = await mutationGateway.readInventory({ guildId });
