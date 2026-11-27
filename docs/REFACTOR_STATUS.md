@@ -1,7 +1,7 @@
 # DiscordAutoBot Refactor Status
 
 ## Current Phase
-Kuro AI Project Foundation / Major Release 1 hardening
+Kuro AI V1.0 Final Completion / local verification
 
 ## Overall Progress
 Estimated local refactor progress: 97%. The major-release candidate has a
@@ -17,6 +17,11 @@ Guild-scoped route has server-side management authorization. Governance executio
 also remains disabled pending the mutation-safety blockers recorded below. The
 Kuro target architecture is documented, but Adaptive AI Core and Desktop
 Companion are not implemented.
+
+The authoritative V1.0 state is `KURO_AI_V1_BLOCKED` until the final aggregate
+gate and an explicitly approved live read-only deployment audit confirm the
+remaining operational safeguards. Earlier READY claims are historical fixture
+evidence only.
 
 ## Product Feature Progress
 - Server Governance v1: PHASE_1_MODEL_READY. The pure model, read-only inventory
@@ -62,11 +67,12 @@ Companion are not implemented.
   rollback orchestration, interruption recovery, receipts, and fake-only
   full-plan simulation are complete locally. No public execution command is
   registered; execution remains disabled by default and no deployment is approved.
-- Major Release: `MAJOR_RELEASE_READY_FOR_DEPLOYMENT_REVIEW`. The 132-resource
-  production-shaped fixture is fully reviewed and compiles to 24 immutable
-  operations; final expected-state re-preview has zero remaining governed
-  actions. Live read-only validation and explicit human rollout approval remain
-  mandatory before deployment or any execution enablement.
+- Major Release: `KURO_AI_V1_BLOCKED`. The 132-resource production-shaped
+  fixture remains a deterministic regression baseline, not evidence of the
+  current production Guild. The local candidate still needs persistent
+  Dashboard sessions, a factory-backed HTTP/OAuth integration suite, complete
+  execution postconditions, durable recovery/backup evidence, and the remaining
+  local aggregate release gates before deployment review can be approved.
 - Game Role Feature: ROLES_PROVISIONED_SELECTION_UI_READY_NOT_DEPLOYED.
   Production manually created 10 specific roles with no rollback. The new
   /community games selector is gated by the parent game role and changes only
@@ -575,10 +581,12 @@ Companion are not implemented.
 
 ## Deployment Readiness
 Bot-only deployment remains historical at the recorded SHA. The KU HUB
-Dashboard/API is **NOT READY FOR VULTR DEPLOYMENT**: its current API creates a
-Discord Gateway client and could become a second Bot when given the production
-token. First resolve that deployment boundary, then use the read-only rollout
-runbook with a fresh manual backup and live-state verification.
+Dashboard/API is **NOT READY FOR VULTR DEPLOYMENT**. Its Discord data boundary
+is now REST-only and does not construct a Gateway client, and OAuth state plus
+server-side Guild authorization have local coverage. Deployment remains blocked
+until durable session storage, factory-backed HTTP/OAuth integration coverage,
+the remaining Governance execution safety evidence, and a separately authorized
+live read-only audit are complete.
 
 Target for first refactored Vultr deployment:
 - Guide publication runtime integration complete
@@ -588,9 +596,10 @@ Target for first refactored Vultr deployment:
 - Rollback path prepared
 
 ## Next Recommended Slice
-KU HUB Dashboard Gateway Isolation Preparation: design a read-only Dashboard
-data path that does not create a second Discord Gateway client with the
-production Bot token.
+Dashboard/API session persistence and factory-backed HTTP integration: replace
+the development-only in-memory session fallback with an approved durable store,
+then exercise OAuth, logout, expiry, and Guild authorization over a real local
+HTTP server.
 
 ## Required Checks After Every Slice
 - Filesystem ownership preparation, Guide/Roadmap/Welcome closure, onboarding reader, and tracking-adapter migration suites PASS
@@ -617,13 +626,20 @@ backup, OAuth, HTTPS, session, and data-source state. Supabase remains
 unapplied and must display `DATABASE_NOT_READY`.
 
 Major Release 1 is additionally blocked from enabling Governance execution:
-new private resources can be created before overwrite reconciliation, execution
-postconditions do not yet verify parent/permission state, governance JSON reads
-fall back to empty data on read/parse errors, file locks are not cross-process,
-and rollback needs an external-change guard. OAuth `state` validation and a
-uniform server-side Guild authorization boundary remain required before a
-Dashboard/API release. These are release blockers, not claims of active
-production faults.
+creation now receives requested overwrites and the transaction store uses a
+file-backed mutual-exclusion attempt, but postconditions do not yet prove the
+final parent and full overwrite state, crash recovery requires an operator
+workflow for stale file locks, and backup/restore/version compatibility has not
+yet been demonstrated. Governance JSON readers now fail closed rather than
+silently treating read or parse failure as empty state. OAuth `state` validation
+and server-side Guild checks have local coverage, but durable session storage
+and real HTTP lifecycle coverage remain required. These are release blockers,
+not claims of active production faults.
+
+`npm run dashboard:build` passed on the current local candidate. An earlier
+Turbopack worker startup panic did not reproduce on the final rerun; this is no
+longer an independent release blocker, though production still needs its own
+authorized smoke test.
 
 KU HUB relational migration remains unapplied. Snapshot persistence is local
 atomic JSON only; it has no multi-process coordination and no Supabase snapshot,
@@ -664,10 +680,14 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
-2026-11-27: Kuro AI Foundation documentation and Major Release 1 security
-review added. Governance plan fingerprints now bind schema/Guild and execution
-confirmation binds plan/Guild/actor. Release status is MAJOR_RELEASE_BLOCKED;
-no deployment, Discord, Supabase, Vultr, PM2, or credential action occurred.
+2026-11-27: Kuro AI V1 local hardening checkpoint: Dashboard Discord access is
+REST-only (no second Gateway client); OAuth state and server-side Guild checks
+have local tests; Governance JSON reads fail closed; and execution has stronger
+confirmation, journal, lock, and rollback-drift guards. V1 remains
+`KURO_AI_V1_BLOCKED`: durable sessions, complete postconditions/recovery, and
+backup/restore evidence still block deployment review. No deployment, Discord,
+Supabase, Vultr, PM2, or credential action
+occurred.
 2026-10-25: KU HUB Production Release Readiness completed from repository
 evidence only. Dashboard write routes are default-denied, production requires
 a non-development session secret, and the first read-only Dashboard rollout is
@@ -692,12 +712,10 @@ no production data, Discord state, or deployment was changed.
 2026-10-24: KU HUB Data Architecture Sprint 01 added a reviewed, unexecuted
 relational-schema proposal and test-only data-integrity coverage. Database
 adoption, SQL execution, Discord mutation, and deployment remain out of scope.
-2026-09-24: Major release evidence is complete locally: the reviewed
-production-shaped fixture compiles to a 24-operation immutable candidate and
-reconciles to zero remaining governed actions. Delete/permission manifests,
-transaction failure coverage, a read-only operator checklist, and aggregate
-release gates are present. This is `MAJOR_RELEASE_READY_FOR_DEPLOYMENT_REVIEW`;
-no Vultr, PM2, Discord API, or governance execution action occurred.
+2026-09-24: Historical local fixture evidence: the reviewed production-shaped
+fixture compiled to a 24-operation immutable candidate and reconciled to zero
+remaining governed actions. This historical result is not a V1 deployment-ready
+claim and is superseded by the current `KURO_AI_V1_BLOCKED` status above.
 2026-08-29: Server Governance v1.5 adds local-only immutable-plan transaction
 safety and rollback orchestration with fake execution tests. Public execution,
 production Discord mutation, Vultr action, and deployment remain disabled.

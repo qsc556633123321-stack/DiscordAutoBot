@@ -1,7 +1,7 @@
 # DiscordAutoBot Major Release Final Review
 
-**Status:** `MAJOR_RELEASE_READY_FOR_DEPLOYMENT_REVIEW`  
-**Production baseline:** `25dee3343d3dbb549afe8658b4ab01819d396294`  
+**Status:** `KURO_AI_V1_BLOCKED`
+**Production baseline:** Not live-verified in this repository session.
 **Current candidate:** local GitHub `main`; deployment remains a separate approval.
 
 ## Scope and product result
@@ -45,6 +45,24 @@ The non-executing smoke checklist is: bot readiness, command registration, dashb
 - Legacy structural mutation routes remain centrally blocked while governance mode is enabled, preventing parallel mutation paths.
 - Command registry review remains 72 deployed command definitions: seven main routes plus 65 compatibility aliases; no duplicate names and no public governance execution command.
 
+## Kuro AI V1.0 authoritative release condition
+
+This document supersedes earlier READY wording. The codebase remains locally
+testable with Governance execution disabled, but V1 deployment review is blocked
+until the Dashboard/API REST-only topology, full Guild authorization, OAuth
+state/session persistence, fail-closed governance state, cross-process locking,
+and postcondition/rollback safety are verified by the aggregate gate and a
+separately authorized live read-only audit. Local fixture evidence is never a
+claim about the current production Guild.
+
 ## Known limitations and rollout condition
 
-This local candidate is ready for **deployment review**, not automatic deployment. A production rollout still requires a fresh live read-only inventory, current human decisions, backup verification, a runtime smoke check, and an explicit execution authorization. The live server is never treated as equivalent to the fixture solely because local tests pass.
+This local candidate is **not yet ready for deployment review**. A production
+rollout remains blocked pending durable Dashboard session storage, a
+factory-backed HTTP/OAuth lifecycle suite, complete parent/overwrite/delete
+postconditions, durable interrupted-transaction recovery, and backup/restore
+and schema-compatibility evidence. `npm run dashboard:build` passes on the
+current local candidate. Once the remaining local gates pass, a fresh live read-only
+inventory, current human decisions, backup verification, runtime smoke check,
+and explicit execution authorization are still required. The live server is
+never treated as equivalent to the fixture solely because local tests pass.

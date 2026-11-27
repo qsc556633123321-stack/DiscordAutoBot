@@ -13,10 +13,11 @@ Repository evidence at the Kuro Foundation review:
 - Existing AI integrations are narrow OpenAI-assisted text/organization helpers
   with fallbacks; there is no provider router, RAG, learning pipeline, or agent
   tool registry.
-- Dashboard/API production deployment is blocked: its API process currently
-  creates a Discord Gateway client, and several Guild-scoped read routes need a
-  uniform management-authorization boundary. No live Vultr verification was
-  performed in this review.
+- Dashboard/API has a local REST-only Discord adapter, OAuth `state`, and
+  server-side Guild-management guards. The Dashboard build passes locally; it
+  still requires durable session storage, factory-backed HTTP/OAuth coverage,
+  and an explicitly authorized live read-only audit before deployment. No live
+  Vultr verification was performed in this review.
 
 Release state: **MAJOR_RELEASE_BLOCKED**. See
 [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY_POLICY.md](SECURITY_POLICY.md).

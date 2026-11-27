@@ -33,4 +33,10 @@ function updateJson(filePath, updater, defaultValue = {}) {
   return writeJsonAtomic(filePath, next);
 }
 
-module.exports = { readJson, readJsonStrict, updateJson, writeJsonAtomic };
+function updateJsonStrict(filePath, updater, defaultValue = {}) {
+  const current = readJsonStrict(filePath, defaultValue);
+  const next = updater(current) ?? current;
+  return writeJsonAtomic(filePath, next);
+}
+
+module.exports = { readJson, readJsonStrict, updateJson, updateJsonStrict, writeJsonAtomic };

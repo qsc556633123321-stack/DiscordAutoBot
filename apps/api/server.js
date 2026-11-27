@@ -9,7 +9,6 @@ const { dashboardWritesEnabled, getCookieSigningSecret } = require('./dashboardS
 const db = require('./db');
 const { previewCommunityLayout } = require('./community-preview');
 const {
-  ensureBot,
   getBotStatus,
   getGuildChannels,
   getGuildRoles,
@@ -25,6 +24,7 @@ const PORT = process.env.API_PORT || process.env.PORT || 4000;
 const WEB_URL = process.env.DASHBOARD_WEB_URL || 'http://localhost:3000';
 const API_URL = process.env.DASHBOARD_API_URL || `http://localhost:${PORT}`;
 const SESSION_COOKIE = 'dcos_session';
+const OAUTH_STATE_COOKIE = 'dcos_oauth_state';
 const SERVE_WEB = process.env.DASHBOARD_SERVE_WEB === 'true';
 
 app.use(cors({ origin: WEB_URL, credentials: true }));
@@ -33,6 +33,17 @@ app.use(cookieParser(getCookieSigningSecret()));
 
 function getSessionId(req) {
   return req.signedCookies[SESSION_COOKIE] || req.cookies[SESSION_COOKIE] || null;
+}
+
+function secureCookieOptions() {
+  return { httpOnly: true, sameSite: 'lax', signed: true, secure: process.env.NODE_ENV === 'production' };
+}
+
+function oauthStateMatches(expected, received) {
+  if (typeof expected !== 'string' || typeof received !== 'string') return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(received);
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
 async function createSession({ accessToken, refreshToken, expiresIn, user }) {
@@ -54,6 +65,8 @@ async function requireSession(req, res, nextMiddleware) {
   try {
     const session = await db.getSession(getSessionId(req));
     if (!session || (session.expiresAt && Number(session.expiresAt) < Date.now())) {
+      if (session) await db.deleteSession(session.id);
+      res.clearCookie(SESSION_COOKIE, secureCookieOptions());
       res.status(401).json({ ok: false, error: 'unauthorized' });
       return;
     }
@@ -90,6 +103,10 @@ function getDashboardGuildId(req) {
 }
 
 async function requireManageableGuild(req, res, guildId) {
+  if (!guildId) {
+    res.status(400).json({ ok: false, error: 'guild_id_required' });
+    return false;
+  }
   const guilds = await getManageableGuilds(req.session.accessToken);
   if (!guilds.some((guild) => guild.id === guildId)) {
     res.status(403).json({ ok: false, error: 'guild_management_required' });
@@ -117,16 +134,25 @@ app.get('/health', asyncRoute(async (req, res) => {
 }));
 
 app.get('/auth/discord', (req, res) => {
+  const state = crypto.randomBytes(32).toString('base64url');
+  res.cookie(OAUTH_STATE_COOKIE, state, { ...secureCookieOptions(), maxAge: 10 * 60 * 1000 });
   const params = new URLSearchParams({
     client_id: process.env.CLIENT_ID,
     redirect_uri: process.env.DISCORD_REDIRECT_URI || `${API_URL}/auth/discord/callback`,
     response_type: 'code',
-    scope: 'identify guilds'
+    scope: 'identify guilds',
+    state
   });
   res.redirect(`https://discord.com/oauth2/authorize?${params.toString()}`);
 });
 
 app.get('/auth/discord/callback', asyncRoute(async (req, res) => {
+  const expectedState = req.signedCookies[OAUTH_STATE_COOKIE] || null;
+  res.clearCookie(OAUTH_STATE_COOKIE, secureCookieOptions());
+  if (!oauthStateMatches(expectedState, req.query.state)) {
+    res.status(400).json({ ok: false, error: 'oauth_state_invalid' });
+    return;
+  }
   const body = new URLSearchParams({
     client_id: process.env.CLIENT_ID,
     client_secret: process.env.DISCORD_CLIENT_SECRET,
@@ -155,19 +181,13 @@ app.get('/auth/discord/callback', asyncRoute(async (req, res) => {
     user
   });
 
-  res.cookie(SESSION_COOKIE, sessionId, {
-    httpOnly: true,
-    sameSite: 'lax',
-    signed: true,
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
+  res.cookie(SESSION_COOKIE, sessionId, { ...secureCookieOptions(), maxAge: 7 * 24 * 60 * 60 * 1000 });
   res.redirect(`${WEB_URL}/dashboard`);
 }));
 
 app.post('/auth/logout', asyncRoute(async (req, res) => {
   await db.deleteSession(getSessionId(req));
-  res.clearCookie(SESSION_COOKIE);
+  res.clearCookie(SESSION_COOKIE, secureCookieOptions());
   res.json({ ok: true });
 }));
 
@@ -185,6 +205,7 @@ app.get('/api/guilds', requireSession, safeJson(async (req, res) => {
 
 app.get('/api/dashboard', requireSession, safeJson(async (req, res) => {
   const guildId = getDashboardGuildId(req);
+  if (guildId && !await requireManageableGuild(req, res, guildId)) return;
   const [bot, guild, suggestions] = await Promise.all([
     getBotStatus().catch((error) => ({ ready: false, guilds: 0, tag: null, error: error.message })),
     guildId ? getGuildStructure(guildId).catch(() => null) : Promise.resolve(null),
@@ -199,11 +220,13 @@ app.get('/api/channels', requireSession, safeJson(async (req, res) => {
     res.json({ ok: true, categories: [], uncategorized: [] });
     return;
   }
+  if (!await requireManageableGuild(req, res, guildId)) return;
   res.json({ ok: true, ...(await getGuildChannels(guildId)) });
 }, { categories: [], uncategorized: [] }));
 
 app.get('/api/roles', requireSession, safeJson(async (req, res) => {
   const guildId = getDashboardGuildId(req);
+  if (guildId && !await requireManageableGuild(req, res, guildId)) return;
   res.json({ ok: true, roles: guildId ? await getGuildRoles(guildId) : [] });
 }, { roles: [] }));
 
@@ -214,6 +237,7 @@ app.get('/api/panels', requireSession, safeJson(async (req, res) => {
     res.json({ ok: true, panels: [], draft: null });
     return;
   }
+  if (!await requireManageableGuild(req, res, guildId)) return;
   res.json({ ok: true, draft: await db.getPanelDraft(guildId, channelId) });
 }, { panels: [], draft: null }));
 
@@ -223,6 +247,7 @@ app.get('/api/ai-organize-preview', requireSession, safeJson(async (req, res) =>
     res.json({ ok: true, plan: { moves: [], manualReview: [] }, suggestions: [] });
     return;
   }
+  if (!await requireManageableGuild(req, res, guildId)) return;
   const [plan, suggestions] = await Promise.all([
     previewAutoOrganize(guildId).catch(() => ({ moves: [], manualReview: [] })),
     db.listAiSuggestions(guildId).catch(() => [])
@@ -239,14 +264,17 @@ app.get('/api/logs', requireSession, safeJson(async (req, res) => {
 }, { logs: [] }));
 
 app.get('/api/guilds/:guildId', requireSession, safeJson(async (req, res) => {
+  if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   res.json({ ok: true, guild: await getGuildStructure(req.params.guildId) });
 }, { guild: null }));
 
 app.get('/api/guilds/:guildId/channels', requireSession, safeJson(async (req, res) => {
+  if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   res.json({ ok: true, ...(await getGuildChannels(req.params.guildId)) });
 }, { categories: [], uncategorized: [] }));
 
 app.get('/api/guilds/:guildId/roles', requireSession, safeJson(async (req, res) => {
+  if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   res.json({ ok: true, roles: await getGuildRoles(req.params.guildId) });
 }, { roles: [] }));
 
@@ -262,11 +290,12 @@ app.get('/api/guilds/:guildId/governance-history', requireSession, safeJson(asyn
   res.json({ ok: true, ...(require('./governance-history').getGovernanceHistory(req.params.guildId)) });
 }, { plans: [], decisions: [], audit: [] }));
 
-app.get('/api/bot/status', safeJson(async (req, res) => {
+app.get('/api/bot/status', requireSession, safeJson(async (req, res) => {
   res.json({ ok: true, ...(await getBotStatus()) });
 }, { ready: false, tag: null, guilds: 0, uptime: 0 }));
 
 app.get('/api/guilds/:guildId/panels/:channelId', requireSession, safeJson(async (req, res) => {
+  if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   res.json({ ok: true, draft: await db.getPanelDraft(req.params.guildId, req.params.channelId) });
 }, { draft: null }));
 
@@ -298,11 +327,13 @@ app.post('/api/guilds/:guildId/announcements', requireSession, requireDashboardW
 }, { messageId: null }));
 
 app.get('/api/guilds/:guildId/ai-suggestions', requireSession, safeJson(async (req, res) => {
+  if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   const suggestions = await db.listAiSuggestions(req.params.guildId);
   res.json({ ok: true, suggestions });
 }, { suggestions: [] }));
 
 app.post('/api/guilds/:guildId/auto-organize', requireSession, safeJson(async (req, res) => {
+  if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   res.json({ ok: true, previewOnly: true, plan: await previewAutoOrganize(req.params.guildId) });
 }, { previewOnly: true, plan: { moves: [], manualReview: [] } }));
 

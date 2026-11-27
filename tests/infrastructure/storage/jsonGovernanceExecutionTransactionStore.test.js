@@ -1,14 +1,17 @@
 const assert = require('node:assert/strict');
 const { createJsonGovernanceExecutionTransactionStore } = require('../../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore');
 let root = {};
-const store = createJsonGovernanceExecutionTransactionStore({ filePath: 'memory.json', store: { readJson: () => structuredClone(root), updateJson: (_path, updater) => { root = updater(structuredClone(root)); return root; } } });
-assert.equal(store.acquireLock({ guildId: 'one', planFingerprint: 'plan-a' }), true);
-assert.equal(store.acquireLock({ guildId: 'one', planFingerprint: 'plan-b' }), false);
+const locks = new Map();
+function lockCoordinator() { return { acquire: ({ guildId, ownerToken }) => { if (locks.has(guildId)) return false; locks.set(guildId, ownerToken); return true; }, release: ({ guildId, ownerToken }) => { if (locks.get(guildId) !== ownerToken) return false; locks.delete(guildId); return true; } }; }
+const store = createJsonGovernanceExecutionTransactionStore({ filePath: 'memory.json', lockCoordinator: lockCoordinator(), store: { readJson: () => structuredClone(root), updateJson: (_path, updater) => { root = updater(structuredClone(root)); return root; } } });
+assert.equal(store.acquireLock({ guildId: 'one', planFingerprint: 'plan-a', ownerToken: 'owner-a' }), true);
+assert.equal(store.acquireLock({ guildId: 'one', planFingerprint: 'plan-b', ownerToken: 'owner-b' }), false);
 store.createTransaction({ transaction: { transactionId: 'tx-a', guildId: 'one', planFingerprint: 'plan-a', status: 'EXECUTING' } });
 assert.equal(store.findActiveTransaction({ guildId: 'one' }).transactionId, 'tx-a');
 assert.equal(store.recoverInterrupted({ guildId: 'one' }), 1);
 assert.equal(store.listTransactions({ guildId: 'one' })[0].status, 'INTERRUPTED_REQUIRES_REVIEW');
-store.releaseLock({ guildId: 'one' });
+assert.equal(store.releaseLock({ guildId: 'one', ownerToken: 'owner-b' }), false);
+assert.equal(store.releaseLock({ guildId: 'one', ownerToken: 'owner-a' }), true);
 store.createTransaction({ transaction: { transactionId: 'tx-b', guildId: 'one', planFingerprint: 'plan-b', status: 'SUCCEEDED' } });
 assert.equal(store.findSucceededPlan({ guildId: 'one', planFingerprint: 'plan-b' }).transactionId, 'tx-b');
 assert.equal(store.findSucceededPlan({ guildId: 'two', planFingerprint: 'plan-b' }), null);

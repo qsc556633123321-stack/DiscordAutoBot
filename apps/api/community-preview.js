@@ -1,4 +1,4 @@
-const { ensureBot } = require('./discord');
+const { resolveGuildSnapshot } = require('./discord');
 const db = require('./db');
 const { createCommunityReconciliationPreviewFeature } = require('../../src/composition/communityReconciliationPreviewFeature');
 const { createCommunityRepositoryMigrationReadinessFeature } = require('../../src/composition/communityRepositoryMigrationReadinessFeature');
@@ -7,8 +7,8 @@ function createCommunityPreviewFeature({ resolveGuild, bindingRepository = db, s
   return createCommunityReconciliationPreviewFeature({ resolveGuild, bindingRepository, snapshotRepository, now });
 }
 
-async function previewCommunityLayout(guildId) {
-  const feature = createCommunityPreviewFeature({ resolveGuild: async (id) => (await ensureBot()).guilds.fetch(id) });
+async function previewCommunityLayout(guildId, { resolveGuild = resolveGuildSnapshot } = {}) {
+  const feature = createCommunityPreviewFeature({ resolveGuild });
   const [preview, migrationReadiness] = await Promise.all([
     feature.preview({ guildId }),
     createCommunityRepositoryMigrationReadinessFeature().preview({ guildId })

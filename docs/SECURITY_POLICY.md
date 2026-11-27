@@ -6,13 +6,9 @@ not decide those controls.
 
 Current release blockers:
 
-1. Do not deploy Dashboard/API alongside the Bot with the same bot token: the
-   current API starts a second Discord Gateway client.
-2. Apply a single server-side Guild-management guard to every Guild-scoped API
-   route before exposing the Dashboard/API.
-3. Add OAuth `state` validation and production-persistent session storage before
-   public Dashboard/API operation.
-4. Keep governance execution disabled until private-channel creation ordering,
+1. Do not deploy Dashboard/API until its REST-only adapter, OAuth/session
+   controls, and Guild authorization pass the aggregate gate and live audit.
+2. Keep governance execution disabled until private-channel creation ordering,
    parent/permission postconditions, durable inter-process locking, fail-closed
    governance reads, and rollback external-change protection are addressed.
 
