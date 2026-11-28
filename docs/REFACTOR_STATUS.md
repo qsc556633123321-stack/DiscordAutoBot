@@ -697,6 +697,9 @@ created resources without positive unused proof remain manual review cases.
 Shared execution now denies revoked or unavailable administrator authority
 inside the lock, before creating a transaction. This is covered by a
 composition regression; it does not register a public execution route.
+Dashboard community preview now renders historical verification and receipt
+summaries from the actual guild-scoped API. It does not offer execution.
+The UI contract tests and production build pass.
 
 2026-11-29: Parallel work resumed from 25e7e86. B3 isolated restore and
 contention tests pass (7/7); operational entry is manage-governance-backup.js.

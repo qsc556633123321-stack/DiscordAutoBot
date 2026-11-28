@@ -14,7 +14,7 @@ function validHistory(result, guildId) {
       entry.guildId === guildId && isText(entry.planFingerprint) && isText(entry.timestamp)
       && (entry.blockers === undefined || (Array.isArray(entry.blockers) && entry.blockers.every(isText))))
     && (result.transactions === undefined || (recordList(result.transactions) && result.transactions.every((row) =>
-      isText(row.transactionId) && isText(row.planFingerprint) && isText(row.status)
+      isText(row.transactionId) && optionalText(row.planFingerprint) && isText(row.status)
       && optionalText(row.startedAt) && optionalText(row.finishedAt) && typeof row.requiresReview === 'boolean')));
 }
 
