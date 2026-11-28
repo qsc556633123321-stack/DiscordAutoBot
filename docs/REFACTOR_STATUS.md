@@ -680,6 +680,11 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-29: B3 independent offline review passed seven backup tests and a
+separate CLI repair drill. The release gate retains the mandatory backup
+suite; its static backup hold is removed. See the backup runbook for the
+hard stop on missing/divergent journal evidence. No live restore was done.
+
 2026-11-29 parallel integration: execution now checks concrete principal IDs
 from a fresh role snapshot against the schema-v3 immutable plan, and checks
 again when resolving overwrites. Recompile old plans; do not alter stored

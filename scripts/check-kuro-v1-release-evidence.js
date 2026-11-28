@@ -2,7 +2,6 @@
 // replacement acceptance check runs as part of test:major-release.
 const holds = [
   'PERMISSION_VERIFICATION: Exact overwrites, effective permissions and exposure checks',
-  'BACKUP_RESTORE: Consistent restore with preserved execution and uncertainty holds',
   'ADMIN_EXECUTION: Authorized Discord and Dashboard workflow through reconciliation',
   'FULL_GUILD: Non-game scopes, ordering, roles, inheritance and protected resource acceptance'
 ];
