@@ -680,6 +680,12 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+B1 local acceptance: transaction execution and writer locks now use permanent
+SQLite sidecars on a single host. The mandatory executor process-crash tests
+exercise takeover, preserved review holds and acknowledgement without replay.
+Release still blocked on B2-B5. Next: exact permission and parent read-back.
+Mixed-version writers are unsupported; cutover and rollback require quiescence.
+
 2026-11-28: V1 release gate explicitly refuses approval while any of the five
 governance acceptance areas lack evidence. Independent child exits across four
 journal phases preserve the transaction and block a second owner. Recovery

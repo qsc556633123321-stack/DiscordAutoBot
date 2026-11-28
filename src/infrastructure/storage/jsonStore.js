@@ -19,11 +19,15 @@ function readJsonStrict(filePath, defaultValue = {}) {
   catch (error) { if (error.code === 'ENOENT') return structuredClone(defaultValue); throw error; }
 }
 
-function writeJsonAtomic(filePath, data) {
+function writeJsonAtomic(filePath, data, { durable = false } = {}) {
   ensureDirectory(filePath);
   const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(temporaryPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(temporaryPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', flush: durable });
   fs.renameSync(temporaryPath, filePath);
+  if (durable && process.platform !== 'win32') {
+    const directory = fs.openSync(path.dirname(filePath), 'r');
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  }
   return data;
 }
 

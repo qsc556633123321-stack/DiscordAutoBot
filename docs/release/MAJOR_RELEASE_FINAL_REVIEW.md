@@ -57,14 +57,27 @@ claim about the current production Guild.
 
 ## Known limitations and rollout condition
 
-The V1 release command now exits nonzero for five unresolved acceptance
-holds even when its regression suites pass. The child-process storage test
-exits without cleanup at four simulated journal phases and verifies that
-the replacement cannot acquire the lock and that the incomplete journal
-survives. It does not prove live stale-lock takeover, a host power-loss
-durability guarantee, or a full executor crash matrix. Recovery refuses to
-rewrite transactions when execution still holds the lock. An unclassified
-failure after dispatch is held for review, not reported as rolled back.
+The V1 command still exits nonzero for B2 through B5. For B1, the mandatory
+execution-safety suite kills a real executor process with a fake gateway at
+five boundaries and verifies post-death takeover, review hold retention,
+and original-plan rejection even after acknowledgement. A paused owner
+cannot be displaced. This is single-host, local-filesystem evidence, not
+a power-loss or production deployment claim.
+
+Before upgrading or rolling back, stop and exclude every old writer and keep
+execution disabled. Old binaries do not honor the SQLite locks. Use one
+private local data directory and do not replace, copy over, unlink, or rename
+the live SQLite sidecars. Legacy lock artifacts or unclassified journal
+ownership require offline reconciliation; never remove them based on PID or
+age alone.
+
+Authorized host operators with access to the private journal can use
+`node scripts/review-governance-transaction.js recover <absolute-journal> <guild-id>`,
+then `inspect` to retrieve unresolved checkpoints. Verify actual state using a
+separately authorized read-only review. Only then run `acknowledge` with the
+transaction ID, observed SHA-256, operator ID, and reconciliation reason.
+Acknowledgement never sends Discord requests, never replays the original plan,
+and does not remove any other holds. A subsequent plan requires fresh approval.
 
 - npm's compatible lockfile refresh clears the previous critical and high
   findings. The remaining full-tree advisory, GHSA-g3hv-75wg-m249, concerns

@@ -31,25 +31,39 @@ async function invoke(gateway, operation, guildId, createdIds) {
   if (operation.type === ApprovedOperationType.DELETE_CHANNEL) return gateway.deleteChannel({ guildId, resourceId, operation });
   return gateway.deleteCategory({ guildId, resourceId, operation });
 }
-async function rollback(gateway, guildId, completed, createdIds) {
+async function rollback(gateway, guildId, completed, checkpoint) {
   const results = [];
   for (const item of [...completed].reverse()) {
     const { operation, resourceId, before, after } = item;
     if (isIrreversible(operation)) continue;
+    let dispatched = false;
+    const created = [ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(operation.type);
+    const markDispatch = () => {
+      checkpoint({ operationId: operation.operationId, resourceId, before: after, expected: before, phase: 'ROLLBACK_DISPATCHED' });
+      dispatched = true;
+    };
     try {
-      if ([ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(operation.type)) {
+      if (created) {
         const current = await gateway.readResourceState({ guildId, resourceId });
         if (!matches(current, after, resourceId) || await gateway.proveCreatedResourceUnused?.({ guildId, resourceId, after }) !== true) throw new Error('CREATED_RESOURCE_REQUIRES_MANUAL_REVIEW');
+        markDispatch();
         if (operation.type === ApprovedOperationType.CREATE_CATEGORY) await gateway.deleteCategory({ guildId, resourceId, operation }); else await gateway.deleteChannel({ guildId, resourceId, operation });
       } else {
         const current = await gateway.readResourceState({ guildId, resourceId });
         if (!matches(current, after)) throw new Error('RESOURCE_EXTERNALLY_CHANGED');
+        markDispatch();
         if (operation.type === ApprovedOperationType.RENAME_RESOURCE) await gateway.renameResource({ guildId, resourceId, operation: { ...operation, expectedSnapshot: before } });
         else if (operation.type === ApprovedOperationType.MOVE_RESOURCE) await gateway.moveResource({ guildId, resourceId, operation: { ...operation, expectedSnapshot: before }, parentResourceId: before.parentId });
         else if (operation.type === ApprovedOperationType.UPDATE_PERMISSIONS) await gateway.updatePermissions({ guildId, resourceId, operation: { ...operation, permission: { previous: before.permissionSummary || [] } } });
       }
+      const restored = await gateway.readResourceState({ guildId, resourceId });
+      if (created ? restored !== null : !matches(restored, before, resourceId)) throw new Error('ROLLBACK_READBACK_MISMATCH');
       results.push(Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.ROLLED_BACK }));
-    } catch (error) { results.push(Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.ROLLBACK_FAILED, failure: failure(GovernanceExecutionFailure.ROLLBACK_FAILED, error.message) })); }
+      checkpoint(null, results);
+    } catch (error) {
+      results.push(Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.ROLLBACK_FAILED, failure: failure(GovernanceExecutionFailure.ROLLBACK_FAILED, error.message) }));
+      if (dispatched) break;
+    }
   }
   return Object.freeze(results);
 }
@@ -74,6 +88,10 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
     if (!transactionStore.acquireLock({ guildId, planFingerprint: plan.planFingerprint, ownerToken })) return abort(GovernanceExecutionFailure.EXECUTION_LOCKED);
     let verification;
     try {
+      if (transactionStore.findReviewedPlan?.({ guildId, planFingerprint: plan.planFingerprint })) {
+        transactionStore.releaseLock({ guildId, ownerToken });
+        return abort('PLAN_REVIEWED_DO_NOT_REPLAY');
+      }
       if (transactionStore.findSucceededPlan({ guildId, planFingerprint: plan.planFingerprint })) {
         transactionStore.releaseLock({ guildId, ownerToken });
         return abort(GovernanceExecutionFailure.PLAN_ALREADY_EXECUTED);
@@ -137,7 +155,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
       }
       const failureCode = error.code || GovernanceExecutionFailure.DISCORD_WRITE_FAILED; operationResults.push(Object.freeze({ operationId: error.operation?.operationId || null, state: GovernanceOperationState.FAILED, failure: failure(failureCode, error.message), finishedAt: now() }));
       transactionStore.updateTransaction({ transactionId: id, patch: { status: GovernanceTransactionState.ROLLING_BACK, pendingWrite: null } });
-      const rollbackResults = await rollback(mutationGateway, guildId, completed, createdIds); const irreversible = completed.filter((item) => isIrreversible(item.operation)).map((item) => item.operation.operationId);
+      const rollbackResults = await rollback(mutationGateway, guildId, completed, (pendingWrite, results) => transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite, ...(results ? { rollbackResults: [...results] } : {}) } })); const irreversible = completed.filter((item) => isIrreversible(item.operation)).map((item) => item.operation.operationId);
       const rollbackFailed = rollbackResults.some((item) => item.state === GovernanceOperationState.ROLLBACK_FAILED);
       const status = irreversible.length || rollbackFailed ? GovernanceTransactionState.PARTIAL_ROLLBACK : GovernanceTransactionState.ROLLED_BACK;
       const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status, operationResults, rollbackResults, irreversibleOperationsCompleted: irreversible, finalVerification: failure(failureCode), auditReference: id }); transactionStore.updateTransaction({ transactionId: id, patch: { status, receipt } }); return receipt;

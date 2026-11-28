@@ -33,6 +33,7 @@ for (const invalid of [{}, { schemaVersion: 2, guilds: {} }, { schemaVersion: 1,
 const transactionPath = path.join(directory, 'transactions.json');
 const first = createJsonGovernanceExecutionTransactionStore({ filePath: transactionPath });
 const second = createJsonGovernanceExecutionTransactionStore({ filePath: transactionPath });
+const processLockModule = require.resolve('../../../src/infrastructure/storage/governanceProcessLock');
 const { spawnSync } = require('node:child_process');
 const jsonStore = require.resolve('../../../src/infrastructure/storage/jsonStore');
 const { updateJsonStrict } = require(jsonStore);
@@ -43,6 +44,13 @@ updateJsonStrict(shared, () => {
   return { first: 1 };
 });
 assert.deepEqual(updateJsonStrict(shared, current => ({ ...current, other: 1 })), { first: 1, other: 1 });
+
+const writerCrash = spawnSync(process.execPath, ['-e', `
+  if (!require(process.argv[1]).acquireGovernanceProcessLock(process.argv[2])) process.exit(2);
+  process.exit(71);
+`, processLockModule, transactionPath + '.writer.sqlite'], { timeout: 10000 });
+assert.equal(writerCrash.status, 71);
+first.recordAudit({ guildId: 'guild-a', event: 'WRITER_REACQUIRED' });
 
 const transactionModule = require.resolve('../../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore');
 for (const phase of ['BEFORE_INTENT', 'DISPATCHED', 'AWAITING_VERIFICATION', 'VERIFIED']) {
@@ -69,9 +77,19 @@ for (const phase of ['BEFORE_INTENT', 'DISPATCHED', 'AWAITING_VERIFICATION', 'VE
 }
 assert.equal(first.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-a' }), true);
 assert.equal(second.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-b' }), false);
+assert.equal(second.releaseLock({ guildId: 'guild-a', ownerToken: 'owner-a' }), false);
 assert.equal(first.releaseLock({ guildId: 'guild-a', ownerToken: 'owner-a' }), true);
 assert.equal(second.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-b' }), true);
 assert.equal(second.releaseLock({ guildId: 'guild-a', ownerToken: 'owner-b' }), true);
+assert.equal(first.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-c', ownerToken: 'owner-c' }), true);
+const renameSync = fs.renameSync;
+try {
+  fs.renameSync = () => { throw Object.assign(new Error('injected release rename failure'), { code: 'EIO' }); };
+  assert.throws(() => first.releaseLock({ guildId: 'guild-a', ownerToken: 'owner-c' }), /injected release/);
+} finally { fs.renameSync = renameSync; }
+assert.equal(second.recoverInterrupted({ guildId: 'guild-a' }), 0);
+assert.equal(second.acquireLock({ guildId: 'guild-a', planFingerprint: 'new-plan', ownerToken: 'new-owner' }), true);
+assert.equal(second.releaseLock({ guildId: 'guild-a', ownerToken: 'new-owner' }), true);
 
 fs.rmSync(directory, { recursive: true, force: true });
 console.log('JSON governance fail-closed and file-lock tests passed.');
