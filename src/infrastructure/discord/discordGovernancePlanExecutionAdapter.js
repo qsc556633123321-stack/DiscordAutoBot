@@ -10,6 +10,7 @@ function createDiscordGovernancePlanExecutionAdapter(options = {}) {
   }
   return Object.freeze({
     readInventory: ({ guildId }) => inventory(guildId),
+    readRolesByKey: request => gateway.readRolesByKey(request),
     recheckBeforeMutation: true,
     async assertCompensationAccess({ guildId, before, current }) {
       assertPrivateAudienceDoesNotExpand(guildId, current.permissionSummary, before.permissionSummary);

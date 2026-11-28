@@ -34,4 +34,10 @@ function createProductionReviewSnapshot(desiredState) {
   return Object.freeze({ inventory: Object.freeze([...canonical, ...reviewDelete, ...review]), desiredState, knownCreateKeys: Object.freeze([...CREATE_KEYS]), categoryIdByKey, byKey });
 }
 
-module.exports = { createProductionReviewSnapshot };
+function governanceFixturePrincipals(guildId, desiredState) {
+  const { buildPermissionReconciliation } = require('../../../src/domain/community/serverGovernanceExecutionPolicy');
+  const keys = desiredState.resources.flatMap(resource => buildPermissionReconciliation(resource).overwrites.map(row => row.roleKey));
+  return { ...Object.fromEntries(keys.map(key => [key, 'role:' + key])), everyone: guildId };
+}
+
+module.exports = { createProductionReviewSnapshot, governanceFixturePrincipals };

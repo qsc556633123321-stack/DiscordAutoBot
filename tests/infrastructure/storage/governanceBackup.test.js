@@ -8,7 +8,7 @@ const { test } = require('node:test');
 const Database = require('better-sqlite3');
 const {
   createGovernanceBackup, verifyGovernanceBackup, restoreGovernanceBackup
-} = require('../../../src/infrastructure/storage/governanceBackup');
+} = require('../../../src/infrastructure/storage/governanceBackupRepository');
 const { createJsonGovernanceExecutionTransactionStore } = require('../../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore');
 
 const names = {
@@ -161,7 +161,7 @@ test('acquires all writer and execution locks; existing lock markers are not rem
   createGovernanceBackup(backup);
 
   const { acquireGovernanceProcessLock } = require('../../../src/infrastructure/storage/governanceProcessLock');
-  const backupModule = require.resolve('../../../src/infrastructure/storage/governanceBackup');
+  const backupModule = require.resolve('../../../src/infrastructure/storage/governanceBackupRepository');
   for (const suffix of ['.execution.sqlite', '.writer.sqlite']) {
     const release = acquireGovernanceProcessLock(restored.transactions + suffix);
     assert.equal(typeof release, 'function');

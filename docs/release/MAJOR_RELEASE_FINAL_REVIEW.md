@@ -57,6 +57,28 @@ claim about the current production Guild.
 
 ## Known limitations and rollout condition
 
+### Parallel integration checkpoint
+
+- **B2:** New plans use schema v3 and fingerprint their concrete principals.
+  Execution rejects role remapping before dispatch; existing v2 plans must be
+  recompiled. Stateful fake tests now cover move and overwrite compensation.
+  Integrated security and QA sign-off is still pending.
+- **B3:** The offline backup tool verifies content and schema, uses existing
+  SQLite lock sidecars without copying or replacing them, and restores only
+  missing documents when the live journal matches exactly. Use
+  `node scripts/manage-governance-backup.js` with explicit absolute paths.
+  Stop all compatible and legacy writers before backup, restore, cutover, or
+  rollback; the CLI attestation does not stop processes. A missing or divergent
+  live journal is a hard stop for live repair. The isolated drill does not
+  recover deleted Discord resources or messages.
+- **B4:** The Discord command prototype is unregistered. The Dashboard's
+  guild-authorized history endpoint provides read-only receipt summaries;
+  the shared mutation transport, approval UI and final reconciliation are
+  not wired end to end.
+- **B5:** The acceptance fixture covers shared areas, role visibility,
+  protected resources and order drift. Order drift requires review;
+  a full applied workflow is not yet verified.
+
 ### B2 Discord concurrency boundary
 
 Kuro's journal lock excludes Kuro workers, not Guild administrators, other

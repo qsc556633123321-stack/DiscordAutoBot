@@ -1,0 +1,247 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { ChannelType, PermissionFlagsBits: flags, PermissionsBitField } = require('discord.js');
+const { buildFullGuildDesiredState } = require('../../src/domain/community/serverGovernanceDesiredState');
+const { buildFullGuildGovernancePreview } = require('../../src/application/community/createServerGovernancePlanUseCase');
+const { compileApprovedGovernancePlan } = require('../../src/application/community/serverGovernanceApprovedPlanUseCase');
+const { createResourceFingerprint } = require('../../src/domain/community/serverGovernanceReviewDecisionPolicy');
+const { ROLES } = require('../../src/domain/community/communityArchitectureV3');
+const { createGovernanceExecutionIdentityOptions } = require('../../src/composition/serverGovernanceExecutionFeature');
+const { createDiscordGuildChannelInventoryAdapter } = require('../../src/infrastructure/discord/discordGuildChannelInventoryAdapter');
+const { createDiscordGuildStructureMutationGateway } = require('../../src/infrastructure/discord/discordGuildStructureMutationGateway');
+const { createDiscordGovernancePlanExecutionAdapter } = require('../../src/infrastructure/discord/discordGovernancePlanExecutionAdapter');
+const { effectiveGovernancePermissions } = require('../../src/infrastructure/discord/discordGovernanceEffectivePermissions');
+
+const guildId = 'b5-fixture';
+const ownerId = 'fixture-owner';
+const desiredState = buildFullGuildDesiredState();
+const sharedAreas = {
+  entry: ['welcome', 'rules', 'announcements', 'guide', 'roles'],
+  community: ['general'],
+  game_center: ['game_lfg', 'game_suggestions', 'game_database'],
+  interests: ['dev', 'invest', 'creator', 'night'],
+  support: ['ticket_open'],
+  admin: ['admin_logs', 'bot_logs', 'moderation', 'bot_control']
+};
+const sharedKeys = Object.entries(sharedAreas).flatMap(([category, children]) => [
+  `category:${category}`, ...children.map(key => `channel:${key}`)
+]);
+const channelTypes = { category: ChannelType.GuildCategory, text: ChannelType.GuildText, voice: ChannelType.GuildVoice };
+const resourceId = key => `fixture:${key}`;
+const preview = (inventory, decisions = []) => buildFullGuildGovernancePreview({ inventory, desiredState, decisions });
+const compile = (inventory, decisions = [], rolesByKey = { ...require('../fixtures/community/server-governance-production-review-snapshot').governanceFixturePrincipals(guildId, desiredState), owner: ownerId }) => compileApprovedGovernancePlan({
+  guildId, inventory, desiredState, decisions, compiledBy: 'b5-test', compiledAt: '2026-11-28T00:00:00Z',
+  rolesByKey
+});
+
+function fakeChannel({ id, name, type, parentId = null, position = 0, rows = [] }) {
+  return { id, name, type, parentId, position, permissionOverwrites: { cache: new Map(rows.map(row => [row.id, {
+    ...row, allow: { bitfield: BigInt(row.allow) }, deny: { bitfield: BigInt(row.deny) }
+  }])) } };
+}
+
+function fakeGuild({ channels = [], classifications = {} } = {}) {
+  const cache = new Map(channels.map(channel => [channel.id, channel]));
+  const everyone = { id: guildId, name: '@everyone', permissions: new PermissionsBitField([flags.ViewChannel, flags.SendMessages]) };
+  const keys = ['guest', 'member', 'game', 'dev', 'invest', 'creator', 'night', 'mod', 'admin'];
+  const roles = new Map([[guildId, everyone], ...ROLES.filter(({ key }) => keys.includes(key)).map(({ key, name }) => {
+    const id = `role:${key}`;
+    return [id, { id, name, permissions: new PermissionsBitField() }];
+  })]);
+  roles.set('bot-role', { id: 'bot-role', name: 'Fixture Bot', permissions: new PermissionsBitField(flags.Administrator) });
+  const guild = { ownerId, channels: { cache, fetch: async () => new Map(cache) }, roles: { everyone, cache: roles, fetch: async () => new Map(roles) },
+    members: { fetchMe: async () => ({ id: 'fixture-bot', roles: { cache: new Map([['bot-role', roles.get('bot-role')]]) } }) } };
+  const options = createGovernanceExecutionIdentityOptions({ desiredState, classifyResource: channel => classifications[channel.id],
+    resolveGuild: async id => { assert.equal(id, guildId); return guild; } });
+  return { guild, options, roles, inventory: () => createDiscordGuildChannelInventoryAdapter(options).readGuildInventory({ guildId }) };
+}
+
+function canonicalChannels() {
+  const positions = new Map();
+  return desiredState.resources.map(resource => {
+    const position = positions.get(resource.parentKey) || 0;
+    positions.set(resource.parentKey, position + 1);
+    return fakeChannel({ id: resourceId(resource.key), name: resource.displayName, type: channelTypes[resource.type],
+      parentId: resource.parentKey ? resourceId(resource.parentKey) : null, position });
+  });
+}
+
+function decision(resource, value) {
+  return { guildId, resourceId: resource.id, resourceFingerprint: createResourceFingerprint(resource), decision: value, schemaVersion: 1 };
+}
+
+function assertNoRemovalOrArchive(result) {
+  for (const action of result.plan.actions) assert.doesNotMatch(action.action, /DELETE|ARCHIVE/, JSON.stringify(action));
+}
+
+test('B5 projects the six shared areas in category and child order without an archive', () => {
+  const { projectedTree, plan } = preview([]);
+  const shared = projectedTree.filter(node => !node.key.startsWith('category:game:'));
+  assert.deepEqual(shared.map(node => [node.key, node.type, node.children.map(child => [child.key, child.type, child.children.length])]),
+    Object.entries(sharedAreas).map(([category, children]) => [
+      `category:${category}`, 'category', children.map(key => [`channel:${key}`, 'text', 0])
+    ]));
+  for (const resource of desiredState.resources) assert.doesNotMatch(`${resource.key} ${resource.displayName}`, /archive|\u5c01\u5b58/i);
+  assertNoRemovalOrArchive({ plan });
+});
+
+test('B5 compiles deterministic shared-area work with creates before dependents and approved deletes last', async () => {
+  const removed = new Set(['category:support', 'channel:ticket_open', 'channel:guide'].map(resourceId));
+  const channels = canonicalChannels().filter(channel => !removed.has(channel.id));
+  const legacy = fakeChannel({ id: 'reviewed-retired-text', name: 'retired text', type: ChannelType.GuildText });
+  const inventory = await fakeGuild({ channels: [...channels, legacy], classifications: {
+    [legacy.id]: { owner: 'MANAGED_CANONICAL', lifecycle: 'deprecated' }
+  } }).inventory();
+  const decisions = [decision(inventory.find(resource => resource.id === legacy.id), 'DELETE')];
+  const plan = compile(inventory, decisions);
+  assert.equal(plan.status, 'READY_FOR_EXECUTION_REVIEW');
+  assert.deepEqual(plan.operations.map(({ type, canonicalTargetKey }) => [type, canonicalTargetKey]), [
+    ['CREATE_CATEGORY', 'category:support'], ['CREATE_CHANNEL', 'channel:guide'], ['CREATE_CHANNEL', 'channel:ticket_open'],
+    ['UPDATE_PERMISSIONS', 'category:support'], ['UPDATE_PERMISSIONS', 'channel:guide'],
+    ['UPDATE_PERMISSIONS', 'channel:ticket_open'], ['DELETE_CHANNEL', null]
+  ]);
+  const byId = new Map(plan.operations.map((operation, index) => [operation.operationId, index]));
+  for (const [index, operation] of plan.operations.entries()) {
+    for (const dependency of operation.dependencies) assert.ok(byId.has(dependency) && byId.get(dependency) < index, dependency);
+  }
+  assert.deepEqual(plan.operations[2].dependencies, [plan.operations[0].operationId]);
+  for (const [index, operation] of plan.operations.slice(3, 6).entries()) {
+    assert.deepEqual(operation.dependencies, [plan.operations[index].operationId]);
+  }
+  assert.equal(plan.operations.at(-1).resourceId, legacy.id);
+  assert.equal(plan.operations.at(-1).humanDecisionEvidence.decision, 'DELETE');
+  assert.deepEqual(compile([...inventory].reverse(), decisions), plan);
+});
+
+test('B5 notices position-only drift instead of reporting an ordered guild as reconciled', async t => {
+  for (const pair of [['category:entry', 'category:community'], ['channel:welcome', 'channel:rules']]) {
+    await t.test(pair.join(' / '), async () => {
+      const channels = canonicalChannels();
+      assert.equal(compile(await fakeGuild({ channels }).inventory()).status, 'NO_CHANGES');
+      const [first, second] = pair.map(key => channels.find(channel => channel.id === resourceId(key)));
+      [first.position, second.position] = [second.position, first.position];
+      const inventory = await fakeGuild({ channels }).inventory();
+      assert.ok(inventory.find(row => row.id === first.id).position > inventory.find(row => row.id === second.id).position);
+      assert.notEqual(compile(inventory).status, 'NO_CHANGES', 'Position-only drift needs a reorder operation or a review hold');
+    });
+  }
+});
+
+test('B5 resolves shared-area role access and category inheritance from compiled permissions', async t => {
+  const { guild, options, roles } = fakeGuild();
+  const gateway = createDiscordGuildStructureMutationGateway(options);
+  const principals = options.resolveRolesByKey(guild);
+  const permissionsByRole = new Map([...roles].map(([id, role]) => [id, role.permissions.bitfield]));
+  const operations = compile([], [], { ...require('../fixtures/community/server-governance-production-review-snapshot').governanceFixturePrincipals(guildId, desiredState), ...principals }).operations.filter(operation => operation.type.startsWith('CREATE_') && sharedKeys.includes(operation.canonicalTargetKey));
+  assert.equal(operations.length, 24);
+  const policies = new Map(await Promise.all(operations.map(async operation => [operation.canonicalTargetKey, {
+    operation, rows: await gateway.resolvePermissionSummary({ guildId, permission: operation.permission })
+  }])));
+  const visible = (key, roleKeys) => {
+    const bits = effectiveGovernancePermissions({ guildId, ownerId, memberId: 'fixture-viewer',
+      roleIds: roleKeys.flatMap(role => principals[role]), permissionsByRole, overwrites: policies.get(key).rows });
+    return { view: Boolean(bits & flags.ViewChannel), send: Boolean(bits & flags.ViewChannel) && Boolean(bits & flags.SendMessages) };
+  };
+  const publicKeys = sharedKeys.filter(key => ['category:entry', 'category:support', ...sharedAreas.entry.map(child => `channel:${child}`), 'channel:ticket_open'].includes(key));
+  const members = [...publicKeys, 'category:community', 'channel:general', 'category:interests'];
+  const gamers = [...members, 'category:game_center', ...sharedAreas.game_center.map(key => `channel:${key}`)];
+  const audiences = [[[], publicKeys], [['guest'], publicKeys], [['member'], members], [['member', 'game'], gamers],
+    ...sharedAreas.interests.map(key => [['member', key], [...members, `channel:${key}`]]), [['mod'], sharedKeys], [['admin'], sharedKeys]];
+  await t.test('role visibility isolates interests and admin tooling', () => {
+    for (const [roles, expected] of audiences) {
+      assert.deepEqual(sharedKeys.filter(key => visible(key, roles).view), sharedKeys.filter(key => expected.includes(key)), roles.join('+') || '@everyone');
+    }
+  });
+  await t.test('public entry and ticket launcher allow posting, but public reference channels do not', () => {
+    for (const key of ['welcome', 'roles', 'ticket_open']) assert.deepEqual(visible(`channel:${key}`, ['guest']), { view: true, send: true }, key);
+    for (const key of ['rules', 'announcements', 'guide']) assert.deepEqual(visible(`channel:${key}`, ['guest']), { view: true, send: false }, key);
+  });
+  await t.test('game database remains read-only even with guild-wide send permission', () => {
+    assert.deepEqual(visible('channel:game_database', ['member', 'game']), { view: true, send: false });
+  });
+
+  const overrideKeys = new Set(['rules', 'announcements', 'guide', 'game_database', ...sharedAreas.interests]);
+  const parents = operations.filter(({ expectedSnapshot }) => expectedSnapshot.type === 'category').map(operation => {
+    const key = operation.canonicalTargetKey;
+    return fakeChannel({ id: resourceId(key), name: operation.expectedSnapshot.name, type: ChannelType.GuildCategory, rows: policies.get(key).rows });
+  });
+  const adapter = createDiscordGovernancePlanExecutionAdapter(fakeGuild({ channels: parents }).options);
+  for (const key of sharedKeys.filter(key => key.startsWith('channel:'))) {
+    await t.test(`${key} resolves its intended sync or override before dispatch`, async () => {
+      const { operation, rows } = policies.get(key);
+      const inherit = !overrideKeys.has(key.slice('channel:'.length));
+      const expected = await adapter.resolveExpectedState({ guildId, operation });
+      assert.equal(operation.permission.inheritCategory, inherit);
+      assert.equal(Boolean(expected.permissionsSynced), inherit);
+      assert.equal(expected.parentId, resourceId(operation.expectedSnapshot.parentCanonicalKey));
+      assert.deepEqual(expected.permissionSummary, rows);
+    });
+  }
+});
+
+test('B5 keeps ticket instances, TempVoice and system channels; unknown and user-managed extras require review', async () => {
+  const extras = [
+    fakeChannel({ id: 'ticket', name: 'ticket-104', type: ChannelType.GuildText, parentId: resourceId('category:support') }),
+    fakeChannel({ id: 'tempvoice', name: 'temporary party', type: ChannelType.GuildVoice, parentId: resourceId('category:community') }),
+    fakeChannel({ id: 'system', name: 'platform updates', type: ChannelType.GuildText }),
+    fakeChannel({ id: 'unknown-category', name: 'Club', type: ChannelType.GuildCategory }),
+    fakeChannel({ id: 'unknown-child', name: 'Club chat', type: ChannelType.GuildText, parentId: 'unknown-category' }),
+    fakeChannel({ id: 'user-managed', name: 'Member projects', type: ChannelType.GuildText, parentId: resourceId('category:interests') })
+  ];
+  const inventory = await fakeGuild({ channels: [...canonicalChannels(), ...extras], classifications: {
+    ticket: { owner: 'MANAGED_RUNTIME', lifecycle: 'runtime', purpose: 'ticket' },
+    tempvoice: { owner: 'MANAGED_RUNTIME', lifecycle: 'temporary', purpose: 'runtime_voice' },
+    system: { owner: 'SYSTEM_PROTECTED' }, 'user-managed': { owner: 'USER_MANAGED' }
+  } }).inventory();
+  const result = preview(inventory);
+  assertNoRemovalOrArchive(result);
+  assert.deepEqual(result.plan.actions.filter(action => action.reason === 'protected_runtime_or_ticket').map(action => [action.resourceId, action.action]),
+    [['ticket', 'KEEP'], ['tempvoice', 'KEEP'], ['system', 'KEEP']]);
+  assert.deepEqual(result.reviewManifest.entries.map(entry => [entry.resourceId, entry.ownership, entry.decisionState]), [
+    ['unknown-category', 'UNKNOWN', 'UNDECIDED'], ['unknown-child', 'UNKNOWN', 'UNDECIDED'], ['user-managed', 'USER_MANAGED', 'UNDECIDED']
+  ]);
+  const blocked = compile(inventory);
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.deepEqual(blocked.operations, []);
+  const byId = new Map(inventory.map(resource => [resource.id, resource]));
+  const ignore = result.reviewManifest.entries.map(entry => decision(byId.get(entry.resourceId), 'IGNORE_GOVERNANCE'));
+  assert.equal(compile(inventory, ignore).status, 'NO_CHANGES');
+  const attemptedDeletes = ['ticket', 'tempvoice', 'system'].map(id => decision(byId.get(id), 'DELETE'));
+  const protectedPlan = compile(inventory, [...ignore, ...attemptedDeletes]);
+  assert.equal(protectedPlan.status, 'BLOCKED');
+  assert.deepEqual(protectedPlan.operations, []);
+  for (const { resourceId } of attemptedDeletes) assert.ok(protectedPlan.blockedReasons.includes(`PROTECTED_DESTRUCTIVE_TARGET:${resourceId}`));
+});
+
+test('B5 does not automatically delete an unowned category with a known legacy name', async () => {
+  const inventory = await fakeGuild({ channels: canonicalChannels() }).inventory();
+  const legacyName = desiredState.resources.find(resource => resource.key === 'category:community').legacyNames[0];
+  // The compiler also accepts inventory that has not been canonicalized by name.
+  const unknown = { id: 'unknown-legacy-name', name: legacyName, type: 'category', parentId: null,
+    parentCanonicalKey: null, canonicalKey: null, owner: 'UNKNOWN', lifecycle: 'unknown', permissionSummary: [] };
+  const withUnknown = [...inventory, unknown];
+  const plan = compile(withUnknown);
+  assert.deepEqual({
+    previewDeletes: preview(withUnknown).plan.actions.filter(action => /DELETE|ARCHIVE/.test(action.action)).map(({ action, resourceId }) => [action, resourceId]),
+    compiledDeletes: plan.operations.filter(operation => operation.destructive || /DELETE|ARCHIVE/.test(operation.type)).map(({ type, resourceId }) => [type, resourceId])
+  },
+  { previewDeletes: [['REVIEW_DELETE', unknown.id]], compiledDeletes: [] }, 'A legacy name alone allows review, not automatic removal');
+});
+
+test('B5 preserves a protected channel even when its name matches a canonical channel', async () => {
+  const channels = canonicalChannels();
+  const general = channels.find(channel => channel.id === resourceId('channel:general'));
+  const protectedChannel = fakeChannel({ id: 'protected-general', name: general.name, parentId: general.parentId, type: general.type });
+  const inventory = await fakeGuild({ channels: [...channels.filter(channel => channel !== general), protectedChannel],
+    classifications: { [protectedChannel.id]: { owner: 'SYSTEM_PROTECTED' } } }).inventory();
+  const current = inventory.find(resource => resource.id === protectedChannel.id);
+  const actions = preview(inventory).plan.actions.filter(action => action.resourceId === protectedChannel.id);
+  const plan = compile(inventory, [decision(current, 'DELETE')]);
+  assert.deepEqual({
+    owner: current.owner,
+    actions: actions.map(({ action, reason }) => [action, reason]),
+    hasDeleteBlocker: plan.blockedReasons.includes(`PROTECTED_DESTRUCTIVE_TARGET:${protectedChannel.id}`)
+  }, {
+    owner: 'SYSTEM_PROTECTED', actions: [['KEEP', 'protected_runtime_or_ticket']], hasDeleteBlocker: true
+  }, 'Name-based recognition must not erase system protection');
+});

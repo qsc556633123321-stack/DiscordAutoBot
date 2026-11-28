@@ -5,7 +5,7 @@ const { acquireGovernanceProcessLock } = require('./governanceProcessLock');
 const { GOVERNANCE_EXECUTION_TRANSACTIONS_FILE } = require('./jsonGovernanceExecutionTransactionStore');
 const { GOVERNANCE_REVIEW_DECISIONS_FILE } = require('./jsonGovernanceReviewDecisionStore');
 const { GOVERNANCE_APPROVED_PLANS_FILE } = require('./jsonGovernanceApprovedPlanStore');
-const { encodeBackup, decodeBackup, validateDocument, summarizeBackup } = require('./governanceBackupFormat');
+const { encodeBackup, decodeBackup, validateDocument, summarizeBackup } = require('./governanceBackupBundleRepository');
 
 // Restore the journal first and expose executable plans last, even on retry.
 const files = Object.freeze({

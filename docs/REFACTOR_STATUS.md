@@ -680,6 +680,21 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-29 parallel integration: execution now checks concrete principal IDs
+from a fresh role snapshot against the schema-v3 immutable plan, and checks
+again when resolving overwrites. Recompile old plans; do not alter stored
+historical receipts. Stateful move and overwrite compensation tests pass.
+The Discord command prototype is tested but unregistered; Dashboard uses
+read-only endpoints, not a shared execution transport. Full-guild fixture
+now detects ordering drift and checks permission and protection cases;
+automatic ordering/final reconciliation are not complete. Four release
+holds remain pending end-to-end and independent review. Resume with shared
+administrator workflow and independent review of principal/backup safety.
+Targeted security review found cached Guild ownership at the command boundary;
+execution resolver now force-refreshes it. Unknown Discord replies never
+trigger blind rollback. Expanding visibility during compensation and deleting
+created resources without positive unused proof remain manual review cases.
+
 2026-11-29: Parallel work resumed from 25e7e86. B3 isolated restore and
 contention tests pass (7/7); operational entry is manage-governance-backup.js.
 Production repair requires stopped writers and a byte-identical live journal;

@@ -56,13 +56,17 @@ function roleDirectives(resource = {}) {
     return Object.freeze([denyEveryone, allow(resource.accessRoleKey, access), ...adminDirectives]);
   }
   if (resource.accessProfile === PermissionProfile.GAME_CENTER) return Object.freeze([denyEveryone, allow('game', ['ViewChannel', 'SendMessages']), ...adminDirectives]);
-  if (resource.accessProfile === PermissionProfile.GAME_READONLY) return Object.freeze([denyEveryone, allow('game', ['ViewChannel']), ...adminDirectives]);
+  if (resource.accessProfile === PermissionProfile.GAME_READONLY) return Object.freeze([denyEveryone, Object.freeze({ roleKey: 'game', allow: Object.freeze(['ViewChannel']), deny: Object.freeze(['SendMessages']) }), ...adminDirectives]);
   if (resource.accessRoleKey) return Object.freeze([denyEveryone, allow(resource.accessRoleKey, ['ViewChannel', 'SendMessages']), ...adminDirectives]);
   return Object.freeze([denyEveryone, allow('member', ['ViewChannel', 'SendMessages']), ...adminDirectives]);
 }
 
-function buildPermissionReconciliation(resource) {
-  return Object.freeze({ targetKey: resource.key, profile: resource.accessProfile, inheritCategory: resource.type !== 'category' && ![PermissionProfile.SPECIFIC_GAME, PermissionProfile.VOICE_ENTRY, PermissionProfile.READONLY_INFO].includes(resource.accessProfile), overwrites: roleDirectives(resource) });
+function buildPermissionReconciliation(resource, parent) {
+  const overwrites = roleDirectives(resource);
+  const inheritCategory = resource.type !== 'category' && (parent
+    ? JSON.stringify(overwrites) === JSON.stringify(roleDirectives(parent))
+    : ![PermissionProfile.SPECIFIC_GAME, PermissionProfile.VOICE_ENTRY, PermissionProfile.READONLY_INFO].includes(resource.accessProfile));
+  return Object.freeze({ targetKey: resource.key, profile: resource.accessProfile, inheritCategory, overwrites });
 }
 
 module.exports = { EXECUTABLE_ACTIONS, ExecutionMode, ExecutionStatus, ORDER, actionOrder, buildPermissionReconciliation, fingerprint, isAutomaticDeleteAllowed, resourceFingerprint };

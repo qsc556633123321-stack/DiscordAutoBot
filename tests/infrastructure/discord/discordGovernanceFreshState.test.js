@@ -53,9 +53,13 @@ async function verifyStateTransitions() {
   const nextParent = channel('other-parent', ChannelType.GuildCategory, null, sealed);
   const synced = channel('unknown-synced', ChannelType.GuildText, parent.id, privateRows);
   const unsynced = channel('unknown-unsynced', ChannelType.GuildText, parent.id, sealed);
-  guild.roles = { fetch: async () => new Map([['guild', { id: 'guild', permissions: { bitfield: view } }], ['bot', { id: 'bot', permissions: { bitfield: PermissionFlagsBits.Administrator } }]]) };
+  guild.roles = { fetch: async () => new Map([['guild', { id: 'guild', permissions: { bitfield: view } }], ['member', { id: 'member', permissions: { bitfield: 0n } }], ['bot', { id: 'bot', permissions: { bitfield: PermissionFlagsBits.Administrator } }]]) };
   guild.members = { fetchMe: async () => ({ id: 'bot-user', roles: { cache: new Map([['bot', {}]]) } }) };
-  const adapter = createDiscordGovernancePlanExecutionAdapter({ resolveGuild: async () => guild });
+  const adapter = createDiscordGovernancePlanExecutionAdapter({
+    resolveGuild: async () => guild,
+    classifyResource: item => ({ canonicalKey: item.id, parentCanonicalKey: item.parentId }),
+    resolveRolesByKey: () => ({ everyone: 'guild', member: 'member' })
+  });
   const permission = { overwrites: [] };
   const operation = { expectedSnapshot: { type: 'text', name: 'Private chat' }, permission };
   const privateTarget = { parentId: parent.id, permissionSummary: privateRows };
@@ -111,6 +115,57 @@ async function verifyStateTransitions() {
     assert.equal(moving.name, fault === 'none' ? original.name : 'outside-editor', fault);
     assert.equal(receipt.status, { none: 'ROLLED_BACK', 'before-dispatch': 'INTERRUPTED_REQUIRES_REVIEW', 'after-write': 'INTERRUPTED_REQUIRES_REVIEW', 'before-compensation': 'PARTIAL_ROLLBACK' }[fault], fault);
     assert.equal(writes.length, { none: 2, 'before-dispatch': 0, 'after-write': 1, 'before-compensation': 1 }[fault], fault);
+  }
+  moving.setName = rename;
+  moving.edit = applyMove;
+
+  for (const type of ['MOVE_RESOURCE', 'UPDATE_PERMISSIONS']) {
+    for (const fault of ['none', 'before-compensation', 'uncertain', 'readback']) {
+      moving.parentId = nextParent.id;
+      moving.name = original.name;
+      moving.apply(privateRows);
+      const before = await adapter.readResourceState({ guildId: 'guild', resourceId: moving.id });
+      const baseline = await adapter.readInventory({ guildId: 'guild' });
+      const permission = { overwrites: [
+        { roleKey: 'everyone', allow: [], deny: ['ViewChannel'] },
+        { roleKey: 'member', allow: ['ViewChannel', ...(type === 'UPDATE_PERMISSIONS' ? ['SendMessages'] : [])], deny: [] }
+      ], principalBindings: [{ roleKey: 'everyone', id: 'guild', type: 'role' }, { roleKey: 'member', id: 'member', type: 'role' }] };
+      const changed = type === 'MOVE_RESOURCE' ? { parentId: parent.id, parentCanonicalKey: parent.id } : {};
+      const targetSnapshot = { ...before, ...changed };
+      delete targetSnapshot.permissionsSynced;
+      const operations = [
+        createApprovedOperation({ operationId: 'a', type, resourceId: moving.id, currentSnapshot: before, expectedSnapshot: targetSnapshot, permission }),
+        createApprovedOperation({ operationId: 'b', type: 'RENAME_RESOURCE', resourceId: moving.id, currentSnapshot: before, expectedSnapshot: { ...before, name: 'rejected' } })
+      ];
+      const plan = createApprovedGovernancePlan({ guildId: 'guild', compiledBy: 'admin', compiledAt: '2026-11-28T00:00:00Z', inventoryFingerprint: inventoryFingerprint(baseline),
+        decisionSetFingerprint: decisionSetFingerprint([]), desiredStateFingerprint: desiredStateFingerprint(desired), operations });
+      let journal, failRead = false;
+      const fetch = guild.channels.fetch, set = moving.permissionOverwrites.set;
+      guild.channels.fetch = async () => { if (failRead) throw new Error('read-back unavailable'); return fetch(); };
+      moving.setName = async () => { throw Object.assign(new Error('known rejection'), { writeNotApplied: true }); };
+      moving.edit = async options => { await applyMove(options); if (fault === 'uncertain') throw new Error('move reply lost'); };
+      moving.permissionOverwrites.set = async rows => { await set(rows); if (fault === 'uncertain') throw new Error('overwrite reply lost'); };
+      const transactionStore = { findSucceededPlan: () => null, findActiveTransaction: () => null, acquireLock: () => true, releaseLock: () => true, recoverInterrupted: () => 0, recordAudit() {},
+        createTransaction: ({ transaction }) => { journal = transaction; },
+        updateTransaction({ patch }) {
+          Object.assign(journal, patch);
+          if (fault === 'before-compensation' && patch.pendingWrite?.phase === 'ROLLBACK_DISPATCHED') moving.name = 'outside-editor';
+          if (fault === 'readback' && patch.pendingWrite?.phase === 'AWAITING_VERIFICATION') failRead = true;
+        }
+      };
+      const first = observations.length;
+      const receipt = await createExecuteApprovedGovernancePlanUseCase({ mutationGateway: adapter, transactionStore, executionEnabled: true }).execute({
+        guildId: 'guild', actorId: 'admin', planRecord: { plan, storageStatus: 'ACTIVE' }, freshDesiredState: desired, freshDecisions: [],
+        confirmation: requiredConfirmation({ guildId: 'guild', actorId: 'admin', planFingerprint: plan.planFingerprint })
+      });
+      guild.channels.fetch = fetch;
+      moving.permissionOverwrites.set = set;
+      const writes = observations.slice(first);
+      assert.ok(writes.every(({ state }) => state.every(item => !item.canView)), type + ':' + fault);
+      assert.equal(receipt.status, { none: 'ROLLED_BACK', 'before-compensation': 'PARTIAL_ROLLBACK', uncertain: 'INTERRUPTED_REQUIRES_REVIEW', readback: 'INTERRUPTED_REQUIRES_REVIEW' }[fault], type + ':' + fault);
+      assert.equal(writes.length, fault === 'none' ? 2 : 1, type + ':' + fault);
+      if (fault === 'none') assert.deepEqual(await adapter.readResourceState({ guildId: 'guild', resourceId: moving.id }), before);
+    }
   }
   moving.setName = rename;
   moving.edit = applyMove;

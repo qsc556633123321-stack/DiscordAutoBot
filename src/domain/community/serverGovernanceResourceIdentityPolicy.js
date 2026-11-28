@@ -1,5 +1,5 @@
 const { getGameId } = require('../games/gameIdentityService');
-const { ChannelLifecycle, ChannelOwnership, ChannelPurpose } = require('./channelGovernance');
+const { ChannelLifecycle, ChannelOwnership, ChannelPurpose, isProtectedResource } = require('./channelGovernance');
 
 function normalizeStructureName(value = '') {
   return String(value || '')
@@ -47,12 +47,14 @@ function createServerGovernanceResourceIdentityPolicy({ desiredState = { resourc
     for (const resource of resources) {
       if (resource.type !== 'category') continue;
       const stable = stableClassifications[resource.id] || {};
+      if (isProtectedResource({ ...resource, ...stable })) continue;
       const target = stable.canonicalKey ? desiredByKey.get(stable.canonicalKey) : categoryMatch(resource);
       if (target) categoriesById.set(resource.id, target);
     }
     const result = {};
     for (const resource of resources) {
       const stable = stableClassifications[resource.id] || {};
+      if (isProtectedResource({ ...resource, ...stable })) continue;
       if (stable.canonicalKey && desiredByKey.has(stable.canonicalKey)) {
         result[resource.id] = classificationFor(desiredByKey.get(stable.canonicalKey));
         continue;

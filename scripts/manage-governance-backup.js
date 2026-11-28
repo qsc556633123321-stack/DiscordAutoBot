@@ -1,4 +1,4 @@
-const { createGovernanceBackup, restoreGovernanceBackup, verifyGovernanceBackup } = require('../src/infrastructure/storage/governanceBackup');
+const { createGovernanceBackup, restoreGovernanceBackup, verifyGovernanceBackup } = require('../src/infrastructure/storage/governanceBackupRepository');
 
 try {
   const [command, backupFile, dataDirectory, attestation, ...extra] = process.argv.slice(2);

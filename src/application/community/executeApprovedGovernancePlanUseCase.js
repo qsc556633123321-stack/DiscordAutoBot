@@ -73,7 +73,7 @@ async function rollback(gateway, guildId, completed, checkpoint) {
 }
 function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutationGateway, executionEnabled = false } = {}) {
   assertGovernanceExecutionTransactionStore(transactionStore); assertGovernancePlanExecutionGateway(mutationGateway);
-  return Object.freeze({ async execute({ guildId, actorId, planRecord, confirmation, deleteConfirmation, freshDesiredState, freshDecisions }) {
+  return Object.freeze({ async execute({ guildId, actorId, planRecord, confirmation, deleteConfirmation, freshDesiredState, freshDecisions, readApprovalContext }) {
     const plan = planRecord?.plan; const startedAt = now();
     const abort = (code) => createExecutionReceipt({ transactionId: null, guildId, planFingerprint: plan?.planFingerprint || null, actorId, startedAt, finishedAt: now(), status: GovernanceTransactionState.ABORTED, finalVerification: failure(code) });
     if (!executionEnabled) return abort(GovernanceExecutionFailure.FEATURE_DISABLED);
@@ -105,7 +105,17 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         return abort(GovernanceExecutionFailure.EXECUTION_LOCKED);
       }
       const freshInventory = await mutationGateway.readInventory({ guildId });
-      verification = verifyApprovedGovernancePlan({ plan, freshInventory, currentDesiredState: freshDesiredState, currentDecisions: freshDecisions });
+      if (readApprovalContext) {
+        const latest = await readApprovalContext();
+        if (latest.planRecord?.storageStatus !== 'ACTIVE' || latest.planRecord.plan?.planFingerprint !== plan.planFingerprint ||
+            !isApprovedPlanFingerprintValid(latest.planRecord.plan)) {
+          transactionStore.releaseLock({ guildId, ownerToken });
+          return abort(GovernanceExecutionFailure.PLAN_SUPERSEDED);
+        }
+        freshDecisions = latest.decisions;
+      }
+      const freshRolesByKey = await mutationGateway.readRolesByKey?.({ guildId });
+      verification = verifyApprovedGovernancePlan({ plan, freshInventory, freshRolesByKey, currentDesiredState: freshDesiredState, currentDecisions: freshDecisions });
     } catch (error) {
       transactionStore.releaseLock({ guildId, ownerToken });
       return abort(GovernanceExecutionFailure.PLAN_STALE);

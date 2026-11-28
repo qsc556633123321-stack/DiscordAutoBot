@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { ChannelLifecycle, ChannelOwnership, ChannelPurpose } = require('../../../src/domain/community/channelGovernance');
 const { buildFullGuildDesiredState } = require('../../../src/domain/community/serverGovernanceDesiredState');
+const { buildPermissionReconciliation } = require('../../../src/domain/community/serverGovernanceExecutionPolicy');
 const { createResourceFingerprint } = require('../../../src/domain/community/serverGovernanceReviewDecisionPolicy');
 const { compileApprovedGovernancePlan, createServerGovernanceApprovedPlanUseCase } = require('../../../src/application/community/serverGovernanceApprovedPlanUseCase');
 const { createProductionReviewSnapshot } = require('../../fixtures/community/server-governance-production-review-snapshot');
@@ -12,11 +13,16 @@ function memoryPlanStore() {
   const records = new Map(); const audits = new Map();
   return { savePlan({ plan, actorId }) { const old = records.get(plan.guildId); const record = { plan, storageStatus: 'ACTIVE' }; records.set(plan.guildId, record); audits.set(plan.guildId, [...(audits.get(plan.guildId) || []), ...(old ? [{ event: 'PLAN_SUPERSEDED' }] : []), { event: 'PLAN_COMPILED', actorId }]); return record; }, loadLatestPlan({ guildId }) { return records.get(guildId) || null; }, listPlans({ guildId }) { return records.has(guildId) ? [records.get(guildId)] : []; }, listAudit({ guildId }) { return audits.get(guildId) || []; }, recordVerification({ guildId, result }) { audits.set(guildId, [...(audits.get(guildId) || []), { event: result.status === 'VALID' ? 'PLAN_VERIFICATION_PASSED' : 'PLAN_VERIFICATION_FAILED' }]); } };
 }
+function principalsFor(guildId, desiredState) {
+  const keys = desiredState.resources.flatMap((resource) => buildPermissionReconciliation(resource).overwrites.map(({ roleKey }) => roleKey));
+  return { ...Object.fromEntries(keys.map((key) => [key, `id:${key}`])), everyone: guildId, admin: ['id:admin-secondary', 'id:admin'] };
+}
 
 const desiredState = buildFullGuildDesiredState();
 const snapshot = createProductionReviewSnapshot(desiredState);
 const decisions = decisionsFor(snapshot.inventory);
-const input = { guildId: 'guild-plan', compiledBy: 'admin', inventory: snapshot.inventory, desiredState, decisions, compiledAt: '2026-01-01T00:00:00.000Z' };
+const rolesByKey = principalsFor('guild-plan', desiredState);
+const input = { guildId: 'guild-plan', compiledBy: 'admin', inventory: snapshot.inventory, rolesByKey, desiredState, decisions, compiledAt: '2026-01-01T00:00:00.000Z' };
 const first = compileApprovedGovernancePlan(input);
 const second = compileApprovedGovernancePlan({ ...input, compiledAt: '2026-02-01T00:00:00.000Z' });
 assert.equal(first.status, 'READY_FOR_EXECUTION_REVIEW');
@@ -30,17 +36,30 @@ assert.equal(first.operations.filter((operation) => operation.rollbackClass === 
 assert.equal(first.operations.some((operation) => operation.type === 'DELETE_CATEGORY'), false);
 assert.equal(first.operations.every((operation) => Object.isFrozen(operation)), true);
 assert.equal(Object.isFrozen(first), true);
+assert.ok(first.operations.filter(({ permission }) => permission).every(({ permission }) => permission.principalBindings.length > 0));
+const unboundPlan = compileApprovedGovernancePlan({ ...input, rolesByKey: undefined });
+assert.equal(unboundPlan.status, 'BLOCKED');
+assert.deepEqual(unboundPlan.operations, []);
+assert.ok(unboundPlan.blockedReasons.some((reason) => reason.startsWith('MISSING_PERMISSION_PRINCIPAL:everyone:')));
+const reordered = compileApprovedGovernancePlan({ ...input, rolesByKey: { ...rolesByKey, admin: [...rolesByKey.admin].reverse() } });
+assert.equal(first.planFingerprint, reordered.planFingerprint);
+const changedRoles = { ...rolesByKey, admin: [...rolesByKey.admin, 'new-admin-role'] };
+assert.notEqual(first.planFingerprint, compileApprovedGovernancePlan({ ...input, rolesByKey: changedRoles }).planFingerprint);
 
 const store = memoryPlanStore();
 const useCase = createServerGovernanceApprovedPlanUseCase({ planStore: store });
 assert.equal(useCase.save({ plan: first, actorId: 'admin' }).saved, true);
-assert.deepEqual(useCase.verify({ plan: first, freshInventory: snapshot.inventory, currentDesiredState: desiredState, currentDecisions: decisions }), { status: 'VALID', blockers: [] });
+const verification = { plan: first, freshInventory: snapshot.inventory, freshRolesByKey: rolesByKey, currentDesiredState: desiredState, currentDecisions: decisions };
+assert.deepEqual(useCase.verify(verification), { status: 'VALID', blockers: [] });
+assert.deepEqual(useCase.verify({ ...verification, freshRolesByKey: changedRoles }), { status: 'BLOCKED', blockers: ['PLAN_PRINCIPALS_CHANGED'] });
+assert.deepEqual(useCase.verify({ ...verification, freshRolesByKey: undefined }), { status: 'BLOCKED', blockers: ['PLAN_PRINCIPALS_CHANGED'] });
+assert.deepEqual(useCase.verify({ ...verification, plan: { ...first, schemaVersion: 2 } }), { status: 'BLOCKED', blockers: ['PLAN_INTEGRITY_FAILED'] });
 assert.equal(store.listAudit({ guildId: 'guild-plan' }).some((event) => event.event === 'PLAN_VERIFICATION_PASSED'), true);
-assert.equal(useCase.verify({ plan: first, freshInventory: snapshot.inventory.map((resource, index) => index === 0 ? { ...resource, name: 'renamed' } : resource), currentDesiredState: desiredState, currentDecisions: decisions }).blockers.includes('PLAN_STALE'), true);
+assert.equal(useCase.verify({ ...verification, freshInventory: snapshot.inventory.map((resource, index) => index === 0 ? { ...resource, name: 'renamed' } : resource) }).blockers.includes('PLAN_STALE'), true);
 const changedDesired = { resources: desiredState.resources.map((resource) => resource.key === 'channel:dev' ? { ...resource, displayName: 'changed' } : resource) };
-assert.equal(useCase.verify({ plan: first, freshInventory: snapshot.inventory, currentDesiredState: changedDesired, currentDecisions: decisions }).blockers.includes('PLAN_OBSOLETE'), true);
+assert.equal(useCase.verify({ ...verification, currentDesiredState: changedDesired }).blockers.includes('PLAN_OBSOLETE'), true);
 const changedDecisions = decisions.map((decision) => decision.resourceId === 'legacy-gtfo-extra-0' ? { ...decision, decision: 'KEEP' } : decision);
-assert.equal(useCase.verify({ plan: first, freshInventory: snapshot.inventory, currentDesiredState: desiredState, currentDecisions: changedDecisions }).blockers.includes('PLAN_DECISIONS_CHANGED'), true);
+assert.equal(useCase.verify({ ...verification, currentDecisions: changedDecisions }).blockers.includes('PLAN_DECISIONS_CHANGED'), true);
 
 const protectedResource = { id: 'runtime', name: 'runtime', type: 'voice', purpose: ChannelPurpose.RUNTIME_VOICE, owner: ChannelOwnership.MANAGED_RUNTIME, lifecycle: ChannelLifecycle.RUNTIME, permissionSummary: [] };
 const protectedPlan = compileApprovedGovernancePlan({ guildId: 'protected', compiledBy: 'admin', inventory: [protectedResource], desiredState: { resources: [] }, decisions: [{ guildId: 'protected', resourceId: 'runtime', resourceFingerprint: createResourceFingerprint(protectedResource), decision: 'DELETE', schemaVersion: 1 }], compiledAt: input.compiledAt });
@@ -62,7 +81,7 @@ const categoryDesired = { resources: [
 ] };
 const legacyCategory = { id: 'old-category', name: 'Old category', type: 'category', parentId: null, parentCanonicalKey: null, canonicalKey: null, purpose: 'unknown', owner: ChannelOwnership.MANAGED_CANONICAL, lifecycle: ChannelLifecycle.DEPRECATED, replacementKey: 'category:new', permissionSummary: [] };
 const legacyChild = { id: 'old-child', name: 'Old child', type: 'text', parentId: 'old-category', parentCanonicalKey: null, canonicalKey: null, purpose: 'unknown', owner: ChannelOwnership.MANAGED_CANONICAL, lifecycle: ChannelLifecycle.DEPRECATED, replacementKey: 'channel:new', permissionSummary: [] };
-const categoryPlan = compileApprovedGovernancePlan({ guildId: 'category', compiledBy: 'admin', inventory: [legacyCategory, legacyChild], desiredState: categoryDesired, decisions: [], compiledAt: input.compiledAt });
+const categoryPlan = compileApprovedGovernancePlan({ guildId: 'category', compiledBy: 'admin', inventory: [legacyCategory, legacyChild], rolesByKey: principalsFor('category', categoryDesired), desiredState: categoryDesired, decisions: [], compiledAt: input.compiledAt });
 const deleteCategory = categoryPlan.operations.find((operation) => operation.type === 'DELETE_CATEGORY');
 assert.equal(deleteCategory.dependencies.includes('DELETE_CHANNEL:old-child'), true);
 console.log('Server governance approved-plan tests passed.');

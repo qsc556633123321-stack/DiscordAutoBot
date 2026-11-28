@@ -29,9 +29,8 @@ export default function DashboardShell({ children }) {
         if (data.ok === false) setError(data.error);
         setGuilds(data.guilds);
         const saved = window.localStorage.getItem('guildId');
-        const nextGuildId = saved || data.guilds[0]?.id || '';
-        setSelectedGuildId(nextGuildId);
-        if (nextGuildId) window.localStorage.setItem('guildId', nextGuildId);
+        const nextGuildId = data.guilds.some(({ id }) => id === saved) ? saved : data.guilds[0]?.id || '';
+        selectGuild(nextGuildId);
       })
       .catch((err) => setError(err.message));
     apiFetch('/api/bot/status').then(setBot).catch(() => null);
@@ -39,16 +38,21 @@ export default function DashboardShell({ children }) {
 
   useEffect(() => {
     if (!selectedGuildId) return;
-    apiFetch(`/api/guilds/${selectedGuildId}`)
+    const request = new AbortController();
+    apiFetch(`/api/guilds/${selectedGuildId}`, { signal: request.signal })
       .then((data) => {
+        if (request.signal.aborted) return;
         if (data.ok === false) setError(data.error);
         setStructure(data.guild);
       });
+    return () => request.abort();
   }, [selectedGuildId]);
 
   function selectGuild(id) {
+    if (id !== selectedGuildId) setStructure(null);
     setSelectedGuildId(id);
-    window.localStorage.setItem('guildId', id);
+    if (id) window.localStorage.setItem('guildId', id);
+    else window.localStorage.removeItem('guildId');
     window.dispatchEvent(new CustomEvent('guild:selected', { detail: id }));
   }
 

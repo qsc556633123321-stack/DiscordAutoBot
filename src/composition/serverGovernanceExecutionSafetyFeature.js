@@ -13,7 +13,27 @@ function createServerGovernanceExecutionSafetyFeature({ resolveGuild, classifyRe
   const gateway = mutationGateway ?? createDiscordGovernancePlanExecutionAdapter(createGovernanceExecutionIdentityOptions({ resolveGuild, classifyResource, desiredState }));
   const executeApprovedPlan = createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutationGateway: gateway, executionEnabled: configuration.executionEnabled });
   return Object.freeze({ serverGovernanceExecutionSafety: Object.freeze({
-    execute({ guildId, actorId, confirmation }) { return executeApprovedPlan.execute({ guildId, actorId, planRecord: planStore.loadLatestPlan({ guildId }), confirmation, freshDesiredState: desiredState, freshDecisions: decisionStore.listDecisions({ guildId }) }); },
+    async execute({ guildId, actorId, confirmation, deleteConfirmation }) {
+      const request = { guildId, actorId, confirmation, deleteConfirmation, freshDesiredState: desiredState };
+      if (!configuration.executionEnabled) return executeApprovedPlan.execute(request);
+      const authorize = async () => {
+        const guild = await resolveGuild?.(guildId);
+        if (!guild || guild.id !== guildId || !actorId) throw new Error('Governance administrator authorization required');
+        const member = await guild.members.fetch({ user: actorId, force: true });
+        if (member.id !== actorId || (guild.ownerId !== actorId && !member.permissions?.has('Administrator'))) {
+          throw new Error('Governance administrator authorization required');
+        }
+      };
+      await authorize();
+      return executeApprovedPlan.execute({
+        ...request,
+        planRecord: planStore.loadLatestPlan({ guildId }),
+        readApprovalContext: async () => {
+          await authorize();
+          return { planRecord: planStore.loadLatestPlan({ guildId }), decisions: decisionStore.listDecisions({ guildId }) };
+        }
+      });
+    },
     recoverInterrupted({ guildId }) { return executeApprovedPlan.recoverInterrupted({ guildId }); }
   }) });
 }

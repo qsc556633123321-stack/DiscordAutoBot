@@ -10,5 +10,6 @@ assert.equal(/discord\.js|node:fs|process\.env|channels\.create|permissionOverwr
 assert.equal(/discord\.js|node:fs|process\.env|channels\.create|permissionOverwrites|\.setName\(|\.setParent\(/.test(application), false);
 assert.equal(/discord\.js|channels\.create|permissionOverwrites/.test(store), false);
 assert.equal(/discord\.js/.test(adapter), false);
-assert.equal(fs.existsSync(path.join(root, 'src/presentation/commands/serverGovernanceExecuteCommand.js')), false);
+const { getCommandRegistry } = require('../../src/modules/commands/commandRegistry');
+assert.equal(getCommandRegistry().has('server-governance-execute'), false);
 console.log('Server governance execution safety architecture boundary tests passed.');

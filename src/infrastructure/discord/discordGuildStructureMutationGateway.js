@@ -11,11 +11,12 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
     if (!guild) throw Object.assign(new Error('Guild not found'), { code: 'GUILD_NOT_FOUND' });
     return guild;
   }
-  function roleMap(guild) {
-    if (typeof resolveRolesByKey === 'function') return resolveRolesByKey(guild);
+  function roleMap(guild, freshRoles) {
+    if (typeof resolveRolesByKey === 'function') return resolveRolesByKey(guild, freshRoles);
     const byKey = {};
     for (const [key, name] of Object.entries(roleNames)) {
-      const role = key === 'everyone' ? guild.roles.everyone : guild.roles.cache.find((candidate) => candidate.name === name);
+      const roles = freshRoles || guild.roles.cache;
+      const role = key === 'everyone' ? (freshRoles?.get(guild.id) || guild.roles.everyone) : [...roles.values()].find(candidate => candidate.name === name);
       if (role) byKey[key] = role.id;
     }
     return byKey;
@@ -30,7 +31,7 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
     return channels.map((channel) => {
       if (strict && typeof channel.permissionOverwrites?.cache?.values !== 'function') throw new Error('Governance overwrite read-back unavailable');
       const classified = { ...(stableClassifications[channel.id] || {}), ...(resolvedClassifications[channel.id] || {}) };
-      return { id: channel.id, name: channel.name, type: toInventoryType(channel), parentId: channel.parentId || null, parentCanonicalKey: classified.parentCanonicalKey || null, canonicalKey: classified.canonicalKey || null, purpose: classified.purpose || 'unknown', owner: classified.owner || 'UNKNOWN', lifecycle: classified.lifecycle || 'unknown', accessProfile: classified.accessProfile || null, accessRoleKey: classified.accessRoleKey || null, replacementKey: classified.replacementKey || null, migrationReviewReason: classified.migrationReviewReason || null, permissionSummary: [...(channel.permissionOverwrites?.cache?.values?.() || [])].map((overwrite) => ({ id: overwrite.id, type: overwrite.type, allow: overwrite.allow?.bitfield?.toString?.() || '', deny: overwrite.deny?.bitfield?.toString?.() || '' })) };
+      return { id: channel.id, name: channel.name, type: toInventoryType(channel), position: channel.position, parentId: channel.parentId || null, parentCanonicalKey: classified.parentCanonicalKey || null, canonicalKey: classified.canonicalKey || null, purpose: classified.purpose || 'unknown', owner: classified.owner || 'UNKNOWN', lifecycle: classified.lifecycle || 'unknown', accessProfile: classified.accessProfile || null, accessRoleKey: classified.accessRoleKey || null, replacementKey: classified.replacementKey || null, migrationReviewReason: classified.migrationReviewReason || null, permissionSummary: [...(channel.permissionOverwrites?.cache?.values?.() || [])].map((overwrite) => ({ id: overwrite.id, type: overwrite.type, allow: overwrite.allow?.bitfield?.toString?.() || '', deny: overwrite.deny?.bitfield?.toString?.() || '' })) };
     });
   }
   function resolveChannel(guild, resourceId) {
@@ -47,8 +48,7 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
     if (!parent) throw Object.assign(new Error(`Parent not found: ${parentKey}`), { code: 'PARENT_NOT_FOUND' });
     return parent.id;
   }
-  function overwritePayload(guild, permission) {
-    const roles = roleMap(guild);
+  function overwritePayload(guild, permission, roles = roleMap(guild)) {
     return permission.overwrites.flatMap((directive) => {
       const principals = Array.isArray(roles[directive.roleKey]) ? roles[directive.roleKey] : [roles[directive.roleKey]];
       if (!principals.length || principals.some(id => !id)) throw Object.assign(new Error('Unresolved governance principal'), { code: 'ROLE_NOT_FOUND' });
@@ -56,18 +56,32 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
     });
   }
   return Object.freeze({
+    async readRolesByKey({ guildId }) {
+      const guild = await guildFor(guildId);
+      const roles = await guild.roles.fetch();
+      return roleMap(guild, roles);
+    },
     async readExecutionSnapshot({ guildId, fresh = false }) {
       const guild = await resolveGuild(guildId);
       if (!guild) return Object.freeze({ guildExists: false, permissions: {}, rolesByKey: {}, inventory: [] });
       const permissions = guild.members?.me?.permissions;
-      const rolesByKey = roleMap(guild);
+      const rolesByKey = roleMap(guild, fresh ? await guild.roles.fetch() : undefined);
       const channels = fresh ? await guild.channels.fetch() : guild.channels.cache;
       return Object.freeze({ guildExists: true, permissions: Object.freeze({ ManageChannels: Boolean(permissions?.has(PermissionFlagsBits.ManageChannels)), ManageRoles: Boolean(permissions?.has(PermissionFlagsBits.ManageRoles)), ViewChannel: Boolean(permissions?.has(PermissionFlagsBits.ViewChannel)), MoveMembers: Boolean(permissions?.has(PermissionFlagsBits.MoveMembers)) }), rolesByKey: Object.freeze(rolesByKey), inventory: Object.freeze(channelInventory(guild, channels, fresh)) });
     },
     async resolvePermissionSummary({ guildId, permission }) {
       const guild = await guildFor(guildId);
       const freshRoles = await guild.roles.fetch();
-      const rows = overwritePayload(guild, permission);
+      const roles = roleMap(guild, freshRoles);
+      if (permission.principalBindings) {
+        const matches = permission.overwrites.every(({ roleKey }) => {
+          const current = [roles[roleKey]].flat().sort();
+          const bound = permission.principalBindings.filter(row => row.roleKey === roleKey).map(row => row.id).sort();
+          return current.length === bound.length && current.every((id, index) => id === bound[index]);
+        });
+        if (!matches) throw new Error('Governance permission principal binding changed');
+      }
+      const rows = overwritePayload(guild, permission, roles);
       if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('Duplicate governance overwrite principal');
       if (rows.some(row => row.type === OverwriteType.Role ? !freshRoles.has(row.id) : row.id !== guild.ownerId)) {
         throw new Error('Governance overwrite principal no longer belongs to the guild');

@@ -42,6 +42,7 @@ const snapshot = createProductionReviewSnapshot(desiredState);
 const decisions = reviewedDecisions(snapshot.inventory);
 const approvedPlan = compileApprovedGovernancePlan({
   guildId: 'major-release-fixture',
+  rolesByKey: require('../fixtures/community/server-governance-production-review-snapshot').governanceFixturePrincipals('major-release-fixture', desiredState),
   compiledBy: 'release-test',
   inventory: snapshot.inventory,
   desiredState,

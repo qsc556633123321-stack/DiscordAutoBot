@@ -3,7 +3,9 @@ const { buildGovernanceReviewManifest } = require('../../domain/community/server
 const { assertGuildChannelInventoryPort } = require('./ports/GuildChannelInventoryPort');
 
 function matchResource(resource, desired) {
+  if (isProtectedResource(resource) && resource.owner !== ChannelOwnership.MANAGED_CANONICAL) return null;
   if (resource.canonicalKey === desired.key) return 'canonical';
+  if (isProtectedResource(resource)) return null;
   if (resource.canonicalKey) return null;
   const parentMatches = resource.type === 'category' || resource.parentCanonicalKey === desired.parentKey;
   if (parentMatches && resource.type === desired.type && resource.name === desired.displayName) return 'exact';
@@ -26,7 +28,11 @@ function createServerGovernancePlan({ inventory = [], desiredState = { resources
     }
     const winner = canonical[0] || candidates[0];
     consumed.add(winner.index);
-    for (const duplicate of candidates.filter((item) => item.index !== winner.index)) { consumed.add(duplicate.index); actions.push(createGovernanceAction(GovernanceAction.SAFE_DELETE, { resourceId: duplicate.resource.id, targetKey: desired.key, reason: 'known_legacy_duplicate_with_canonical_replacement' })); }
+    for (const { resource, index } of candidates.filter((item) => item.index !== winner.index)) {
+      consumed.add(index);
+      const owned = resource.owner === ChannelOwnership.MANAGED_CANONICAL;
+      actions.push(createGovernanceAction(owned ? GovernanceAction.SAFE_DELETE : GovernanceAction.REVIEW_DELETE, { resourceId: resource.id, targetKey: desired.key, reason: owned ? 'known_legacy_duplicate_with_canonical_replacement' : 'legacy_name_without_managed_ownership' }));
+    }
     if (winner.resource.parentCanonicalKey !== desired.parentKey) actions.push(createGovernanceAction(GovernanceAction.MOVE, { resourceId: winner.resource.id, targetKey: desired.key, reason: 'wrong_canonical_parent' }));
     if (winner.resource.name !== desired.displayName) actions.push(createGovernanceAction(GovernanceAction.RENAME, { resourceId: winner.resource.id, targetKey: desired.key, reason: 'wrong_canonical_name' }));
     if (winner.resource.accessProfile !== desired.accessProfile || winner.resource.accessRoleKey !== desired.accessRoleKey) actions.push(createGovernanceAction(GovernanceAction.PERMISSION_CHANGE, { resourceId: winner.resource.id, targetKey: desired.key, reason: 'wrong_access_profile' }));
