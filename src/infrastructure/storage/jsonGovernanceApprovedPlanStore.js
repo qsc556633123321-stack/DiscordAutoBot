@@ -1,10 +1,10 @@
 const path = require('node:path');
-const { readJsonStrict, updateJsonStrict } = require('./jsonStore');
+const { governanceDocument } = require('./governanceJsonDocument');
 
 const GOVERNANCE_APPROVED_PLANS_FILE = path.join(__dirname, '..', '..', 'data', 'server-governance-approved-plans.json');
 const EMPTY_ROOT = Object.freeze({ schemaVersion: 1, guilds: {} });
 function normalize(value) { return value && typeof value === 'object' && !Array.isArray(value) ? { schemaVersion: 1, guilds: value.guilds && typeof value.guilds === 'object' ? value.guilds : {} } : { schemaVersion: 1, guilds: {} }; }
-function createJsonGovernanceApprovedPlanStore({ filePath = GOVERNANCE_APPROVED_PLANS_FILE, store = { readJson: readJsonStrict, updateJson: updateJsonStrict } } = {}) {
+function createJsonGovernanceApprovedPlanStore({ filePath = GOVERNANCE_APPROVED_PLANS_FILE, store = governanceDocument('plans', require('./jsonStore')) } = {}) {
   const read = () => normalize(store.readJson(filePath, EMPTY_ROOT));
   const update = (updater) => store.updateJson(filePath, (current) => updater(normalize(current)), EMPTY_ROOT);
   return Object.freeze({

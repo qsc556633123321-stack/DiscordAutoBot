@@ -11,6 +11,14 @@ const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const hasValidSupabaseUrl = /^https?:\/\//i.test(SUPABASE_URL || '');
 const hasSupabase = Boolean(hasValidSupabaseUrl && SUPABASE_SERVICE_ROLE_KEY && createClient);
 const supabase = hasSupabase ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) : null;
+let localSessions;
+function sessionFallback() {
+  if (!process.env.DASHBOARD_SESSION_DIR && process.env.NODE_ENV !== 'production') return null;
+  return localSessions ||= require('./dashboardSessionStore').createDashboardSessionStore(process.env.DASHBOARD_SESSION_DIR || '', process.env.SESSION_SECRET);
+}
+function validateDashboardSessionStorage() {
+  sessionFallback();
+}
 
 const memory = {
   sessions: new Map(),
@@ -31,6 +39,7 @@ function panelKey(guildId, channelId) {
 
 async function createSession(session) {
   assertSupabasePackage();
+  if (sessionFallback()) return localSessions.createSession(session);
 
   if (!supabase) {
     memory.sessions.set(session.id, session);
@@ -53,6 +62,7 @@ async function createSession(session) {
 async function getSession(id) {
   assertSupabasePackage();
   if (!id) return null;
+  if (sessionFallback()) return localSessions.getSession(id);
 
   if (!supabase) {
     return memory.sessions.get(id) || null;
@@ -78,6 +88,7 @@ async function getSession(id) {
 async function deleteSession(id) {
   assertSupabasePackage();
   if (!id) return;
+  if (sessionFallback()) return localSessions.deleteSession(id);
 
   if (!supabase) {
     memory.sessions.delete(id);
@@ -170,6 +181,7 @@ async function listChannelBindings(guildId) {
 }
 
 module.exports = {
+  validateDashboardSessionStorage,
   createSession,
   deleteSession,
   getPanelDraft,

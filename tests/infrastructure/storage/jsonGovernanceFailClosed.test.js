@@ -23,9 +23,26 @@ for (const createStore of [
   }, SyntaxError);
 }
 
+for (const invalid of [{}, { schemaVersion: 2, guilds: {} }, { schemaVersion: 1, guilds: [] }, { schemaVersion: 1, guilds: { 'guild-a': { transactions: [] } } }]) {
+  fs.writeFileSync(malformedPath, JSON.stringify(invalid));
+  const bad = createJsonGovernanceExecutionTransactionStore({ filePath: malformedPath });
+  assert.throws(() => bad.listTransactions({ guildId: 'guild-a' }), /Invalid governance/);
+  assert.throws(() => bad.recordAudit({ guildId: 'guild-a', event: 'TEST' }), /Invalid governance/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(malformedPath)), invalid);
+}
 const transactionPath = path.join(directory, 'transactions.json');
 const first = createJsonGovernanceExecutionTransactionStore({ filePath: transactionPath });
 const second = createJsonGovernanceExecutionTransactionStore({ filePath: transactionPath });
+const { spawnSync } = require('node:child_process');
+const jsonStore = require.resolve('../../../src/infrastructure/storage/jsonStore');
+const { updateJsonStrict } = require(jsonStore);
+const shared = path.join(directory, 'shared.json');
+updateJsonStrict(shared, () => {
+  const child = spawnSync(process.execPath, ['-e', `try { require(process.argv[1]).updateJsonStrict(process.argv[2], () => ({other:1})); process.exitCode=1; } catch(e) { if(e.code !== 'EEXIST') throw e; }`, jsonStore, shared], { timeout: 10000 });
+  assert.equal(child.status, 0);
+  return { first: 1 };
+});
+assert.deepEqual(updateJsonStrict(shared, current => ({ ...current, other: 1 })), { first: 1, other: 1 });
 assert.equal(first.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-a' }), true);
 assert.equal(second.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-b' }), false);
 assert.equal(first.releaseLock({ guildId: 'guild-a', ownerToken: 'owner-a' }), true);

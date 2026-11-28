@@ -680,6 +680,33 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-28: The release gate now rejects architecture scores below 100 or any
+reverse edge and includes Dashboard HTTP, build and production npm audit.
+Fixed the production startup wrapper and required encrypted session storage
+before listening. Governance rechecks replay/review holds after locking and
+journals intent before Discord dispatch; timeout and failed read-back tests
+require review rather than retry. Current source still has no audited stale
+lock recovery, backup/restore drill, exact permission postconditions, or
+administrator execution entry. Do not enable execution. Next: verified offline
+lock recovery with owner-death fault injection and retained review holds.
+
+2026-11-27: Snapshot checkpoint c06d9ce retains the 24-operation regression.
+Dashboard factory, encrypted file session fallback and single-use OAuth states
+passed a loopback HTTP lifecycle test (two apps, shared directory, guild denial,
+logout). Production without Supabase needs an absolute DASHBOARD_SESSION_DIR
+outside the release/web root and a stable SESSION_SECRET of at least 32 bytes.
+In-flight OAuth logins restart on API restart; established sessions survive.
+Shared JSON writes now acquire a document-wide exclusive lock before reading;
+a child process contention test verifies rejection without lost updates.
+Acknowledged but unverified writes require manual review. Creation rollback
+retains resources by default when external activity cannot be disproved.
+The local major-release suite and Dashboard build passed. Dependency analysis
+after correcting a storage dependency: 100/100, no cycles. npm audit compatible
+fixes leave two moderate findings involving nodemon/minimatch; no force update.
+Independent review still blocks execution: move/adoption intermediate states,
+resolved overwrite verification and rollback, safe compensation of used
+resources, shared-file concurrency and crash review need further work.
+No deployment authorization or production verification is implied.
 2026-11-27: Kuro AI V1 continued hardening: Governance execution preconditions
 and postconditions now compare every represented resource field exactly;
 synthetic desired snapshots retain their display name and canonical identity.

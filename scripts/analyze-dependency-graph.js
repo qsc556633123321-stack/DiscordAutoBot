@@ -525,7 +525,7 @@ Full machine-readable graph: \`dependency-graph.json\`
     for (const failure of hardFailures.slice(0, 20)) console.error(`- ${failure}`);
     process.exitCode = 1;
   }
-  if (architectureScore < 90) {
+  if (architectureScore !== 100 || violations.reverseLayer.length !== 0) {
     console.error(`Architecture score below gate: ${architectureScore}/100`);
     process.exitCode = 1;
   }

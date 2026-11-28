@@ -45,7 +45,8 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
     const roles = roleMap(guild);
     return permission.overwrites.flatMap((directive) => {
       const principals = Array.isArray(roles[directive.roleKey]) ? roles[directive.roleKey] : [roles[directive.roleKey]];
-      return principals.filter(Boolean).map((id) => ({ id, allow: directive.allow, deny: directive.deny }));
+      if (!principals.length || principals.some(id => !id)) throw Object.assign(new Error('Unresolved governance principal'), { code: 'ROLE_NOT_FOUND' });
+      return principals.map((id) => ({ id, allow: directive.allow, deny: directive.deny }));
     });
   }
   return Object.freeze({
@@ -59,7 +60,13 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
     async createCategory({ guildId, target, permission = null }) { const guild = await guildFor(guildId); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildCategory, ...(permission ? { permissionOverwrites: overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
     async createTextChannel({ guildId, target, parentResourceId = null, permission = null }) { const guild = await guildFor(guildId); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildText, parent: parentResourceId || resolveParent(guild, target.parentKey), ...(permission ? { permissionOverwrites: overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
     async createVoiceChannel({ guildId, target, parentResourceId = null, permission = null }) { const guild = await guildFor(guildId); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildVoice, parent: parentResourceId || resolveParent(guild, target.parentKey), ...(permission ? { permissionOverwrites: overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
-    async moveChannel({ guildId, resourceId, parentKey, parentResourceId = null, permission = null }) { const guild = await guildFor(guildId); const channel = resolveChannel(guild, resourceId); if (permission) await channel.permissionOverwrites.set(overwritePayload(guild, permission), 'Server governance pre-move permission reconciliation'); await channel.setParent(parentResourceId || resolveParent(guild, parentKey), { lockPermissions: false }); },
+    async moveChannel({ guildId, resourceId, parentKey, parentResourceId = null, permission = null }) {
+      const guild = await guildFor(guildId);
+      const channel = resolveChannel(guild, resourceId);
+      const parent = parentResourceId || resolveParent(guild, parentKey);
+      if (permission) await channel.edit({ parent, lockPermissions: false, permissionOverwrites: overwritePayload(guild, permission), reason: 'Server governance move' });
+      else await channel.setParent(parent, { lockPermissions: false });
+    },
     async renameChannel({ guildId, resourceId, name }) { const guild = await guildFor(guildId); await resolveChannel(guild, resourceId).setName(name, 'Server governance reconciliation'); },
     async applyCategoryPermissions({ guildId, resourceId, permission }) { const guild = await guildFor(guildId); await resolveChannel(guild, resourceId).permissionOverwrites.set(overwritePayload(guild, permission), 'Server governance permission reconciliation'); },
     async applyChannelPermissions({ guildId, resourceId, permission }) { const guild = await guildFor(guildId); await resolveChannel(guild, resourceId).permissionOverwrites.set(overwritePayload(guild, permission), 'Server governance permission reconciliation'); },

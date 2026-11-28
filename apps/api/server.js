@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (require.main === module) require('dotenv').config();
 
 const crypto = require('node:crypto');
 const express = require('express');
@@ -6,8 +6,9 @@ const next = require('next');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const { dashboardWritesEnabled, getCookieSigningSecret } = require('./dashboardSecurityConfig');
-const db = require('./db');
-const { previewCommunityLayout } = require('./community-preview');
+const PORT = process.env.API_PORT || process.env.PORT || 4000;
+const SERVE_WEB = process.env.DASHBOARD_SERVE_WEB === 'true';
+function createDashboardApp({ db = require('./db'), discord = require('./discord'), previewCommunityLayout = require('./community-preview').previewCommunityLayout, fetch = globalThis.fetch } = {}) {
 const {
   getBotStatus,
   getGuildChannels,
@@ -17,22 +18,21 @@ const {
   previewAutoOrganize,
   publishPanel,
   sendAnnouncement
-} = require('./discord');
+} = discord;
 
 const app = express();
-const PORT = process.env.API_PORT || process.env.PORT || 4000;
 const WEB_URL = process.env.DASHBOARD_WEB_URL || 'http://localhost:3000';
 const API_URL = process.env.DASHBOARD_API_URL || `http://localhost:${PORT}`;
 const SESSION_COOKIE = 'dcos_session';
 const OAUTH_STATE_COOKIE = 'dcos_oauth_state';
-const SERVE_WEB = process.env.DASHBOARD_SERVE_WEB === 'true';
+const pendingStates = new Map();
 
 app.use(cors({ origin: WEB_URL, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser(getCookieSigningSecret()));
 
 function getSessionId(req) {
-  return req.signedCookies[SESSION_COOKIE] || req.cookies[SESSION_COOKIE] || null;
+  return req.signedCookies[SESSION_COOKIE] || null;
 }
 
 function secureCookieOptions() {
@@ -64,7 +64,7 @@ async function createSession({ accessToken, refreshToken, expiresIn, user }) {
 async function requireSession(req, res, nextMiddleware) {
   try {
     const session = await db.getSession(getSessionId(req));
-    if (!session || (session.expiresAt && Number(session.expiresAt) < Date.now())) {
+    if (!session || !Number.isFinite(Number(session.expiresAt)) || Number(session.expiresAt) <= Date.now()) {
       if (session) await db.deleteSession(session.id);
       res.clearCookie(SESSION_COOKIE, secureCookieOptions());
       res.status(401).json({ ok: false, error: 'unauthorized' });
@@ -134,7 +134,15 @@ app.get('/health', asyncRoute(async (req, res) => {
 }));
 
 app.get('/auth/discord', (req, res) => {
+  const now = Date.now();
+  let active = 0;
+  for (const [key, entry] of pendingStates) {
+    if (entry.expiry <= now) pendingStates.delete(key);
+    else if (entry.client === req.ip) active++;
+  }
+  if (active >= 32 || pendingStates.size >= 4096) return res.sendStatus(429);
   const state = crypto.randomBytes(32).toString('base64url');
+  pendingStates.set(state, { expiry: now + 600000, client: req.ip });
   res.cookie(OAUTH_STATE_COOKIE, state, { ...secureCookieOptions(), maxAge: 10 * 60 * 1000 });
   const params = new URLSearchParams({
     client_id: process.env.CLIENT_ID,
@@ -149,10 +157,11 @@ app.get('/auth/discord', (req, res) => {
 app.get('/auth/discord/callback', asyncRoute(async (req, res) => {
   const expectedState = req.signedCookies[OAUTH_STATE_COOKIE] || null;
   res.clearCookie(OAUTH_STATE_COOKIE, secureCookieOptions());
-  if (!oauthStateMatches(expectedState, req.query.state)) {
+  if (!oauthStateMatches(expectedState, req.query.state) || !(pendingStates.get(expectedState)?.expiry > Date.now())) {
     res.status(400).json({ ok: false, error: 'oauth_state_invalid' });
     return;
   }
+  pendingStates.delete(expectedState);
   const body = new URLSearchParams({
     client_id: process.env.CLIENT_ID,
     client_secret: process.env.DISCORD_CLIENT_SECRET,
@@ -342,7 +351,12 @@ app.use((error, req, res, nextMiddleware) => {
   res.status(500).json({ ok: false, error: error.message || 'internal_error' });
 });
 
+return app;
+}
+
 async function start() {
+  require('./db').validateDashboardSessionStorage();
+  const app = createDashboardApp();
   if (SERVE_WEB) {
     const web = next({ dev: false, dir: 'apps/web' });
     const handle = web.getRequestHandler();
@@ -355,7 +369,8 @@ async function start() {
   });
 }
 
-start().catch((error) => {
+module.exports = { createDashboardApp, start };
+if (require.main === module) start().catch((error) => {
   console.error('Dashboard API failed to start:', error);
   process.exit(1);
 });

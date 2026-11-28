@@ -57,11 +57,24 @@ claim about the current production Guild.
 
 ## Known limitations and rollout condition
 
-This local candidate is **not yet ready for deployment review**. A production
-rollout remains blocked pending durable Dashboard session storage, a
-factory-backed HTTP/OAuth lifecycle suite, complete parent/overwrite/delete
-postconditions, durable interrupted-transaction recovery, and backup/restore
-and schema-compatibility evidence. `npm run dashboard:build` passes on the
+- npm's compatible lockfile refresh clears the previous critical and high
+  findings. The remaining full-tree advisory, GHSA-g3hv-75wg-m249, concerns
+  CPU/memory denial of service when minimatch processes pathological glob
+  input. npm counts both minimatch and its dependent nodemon. The only
+  repository nodemon entry is the developer watcher; production must install
+  with `npm ci --omit=dev` and must not expose a watcher or untrusted glob
+  input. Developer/CI usage should remain on trusted project configuration.
+- Dashboard production startup requires an absolute `DASHBOARD_SESSION_DIR`
+  outside served assets and a stable secret. Use a single API process with
+  application-owned storage permissions. In-flight OAuth states are local to
+  that process; review proxy handling and session retention before rollout.
+
+This local candidate is **not yet ready for deployment review**. Local HTTP
+tests now cover signed OAuth state, replay rejection, durable session reads
+from a second app instance, cross-guild denial and revocation. This does not
+verify the production proxy, provider or filesystem permissions. Governance
+still lacks full permission postconditions, operator-reviewed recovery, safe
+end-to-end execution and tested backup/restore. `npm run dashboard:build` passes on the
 current local candidate. Once the remaining local gates pass, a fresh live read-only
 inventory, current human decisions, backup verification, runtime smoke check,
 and explicit execution authorization are still required. The live server is

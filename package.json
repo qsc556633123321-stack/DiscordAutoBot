@@ -182,7 +182,7 @@
     "test:server-governance-approved-plan": "node tests/integration/community/serverGovernanceApprovedPlan.test.js && node tests/infrastructure/storage/jsonGovernanceApprovedPlanStore.test.js && node tests/presentation/commands/serverGovernancePlanCommand.test.js",
     "test:server-governance-execution-safety": "node tests/domain/community/serverGovernancePlanBinding.test.js && node tests/integration/community/serverGovernanceExecutionSafety.test.js && node tests/infrastructure/storage/jsonGovernanceExecutionTransactionStore.test.js && node tests/infrastructure/storage/jsonGovernanceFailClosed.test.js && node tests/composition/serverGovernanceExecutionSafetyFeature.test.js && node tests/architecture/serverGovernanceExecutionSafetyBoundary.test.js",
     "test:server-governance-major-rc": "npm run test:server-governance-model && npm run test:server-governance-preview && npm run test:server-governance-execution && npm run test:server-governance-rc && npm run test:server-governance-legacy-guard && npm run test:server-governance-identity-reconciliation && npm run test:server-governance-review-resolution && npm run test:server-governance-review-decisions && npm run test:server-governance-approved-plan && npm run test:server-governance-execution-safety",
-    "test:major-release": "npm run test:server-governance-major-rc && node tests/release/serverGovernanceMajorRelease.test.js && npm run test:game-role-selection && npm run test:permissions && npm run test:community && npm run test:migration && npm run test:architecture && npm run test:legacy-boundaries && npm run quality:gate && npm run audit:legacy && npm run analyze:dependencies",
+    "test:major-release": "npm run test:server-governance-major-rc && node tests/release/serverGovernanceMajorRelease.test.js && npm run test:game-role-selection && npm run test:permissions && npm run test:community && npm run test:migration && npm run test:architecture && npm run test:legacy-boundaries && npm run quality:gate && npm run audit:legacy && npm run analyze:dependencies && npm run test:kuro-dashboard-api-security && npm run test:kuro-dashboard-discord-rest && node --test tests/integration/kuroDashboardHttp.test.js && npm run dashboard:build && npm audit --omit=dev --audit-level=moderate",
     "test:ku-hub-data-architecture": "node tests/architecture/kuHubDataArchitecture.test.js && node tests/integration/community/kuHubDataArchitectureSprint02.test.js && node tests/architecture/kuHubDashboardPreviewBoundary.test.js",
     "test:ku-hub-snapshot-reconciliation": "node tests/integration/community/kuHubSnapshotReconciliationSprint03.test.js && node tests/architecture/kuHubSnapshotReconciliationBoundary.test.js",
     "test:ku-hub-repository-integration": "node tests/integration/community/kuHubRepositoryIntegrationSprint04.test.js && node tests/architecture/kuHubRepositoryIntegrationBoundary.test.js",
@@ -229,7 +229,6 @@
     "express-session": "^1.19.0",
     "lucide-react": "^1.16.0",
     "next": "^16.2.6",
-    "nodemon": "^3.1.14",
     "openai": "^6.38.0",
     "passport": "^0.7.0",
     "passport-discord": "^0.1.4",
@@ -240,6 +239,7 @@
     "node": ">=18.0.0"
   },
   "devDependencies": {
+    "nodemon": "^3.1.14",
     "@tailwindcss/postcss": "^4.3.0",
     "autoprefixer": "^10.5.0",
     "postcss": "^8.5.14",
