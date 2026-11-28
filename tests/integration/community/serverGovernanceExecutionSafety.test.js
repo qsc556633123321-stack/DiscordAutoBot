@@ -21,6 +21,13 @@ void (async () => {
   const approved = plan([old, doomed], operations); const happyStore = store(); const happyGateway = gateway([old, doomed]); const happy = await execute(happyGateway, happyStore, approved);
   assert.equal(happy.status, 'SUCCEEDED'); assert.equal(happy.operationResults.length, 4); assert.equal(happy.rollbackResults.length, 0); assert.deepEqual(happyGateway.calls, ['CREATE_CHANNEL', 'RENAME_RESOURCE', 'UPDATE_PERMISSIONS', 'DELETE_CHANNEL']); assert.equal(happyGateway.calls.filter((item) => item === 'DELETE_CHANNEL').length, 1);
   const duplicate = await execute(happyGateway, happyStore, approved); assert.equal(duplicate.finalVerification.code, 'PLAN_ALREADY_EXECUTED'); assert.equal(happyGateway.calls.length, 4);
+  const missingPermissionsGateway = gateway([old, doomed]);
+  missingPermissionsGateway.resolveExpectedState = async ({ operation }) => ({
+    ...operation.expectedSnapshot, permissionSummary: [{ id: 'private-role', type: 0, allow: '1024', deny: '0' }]
+  });
+  const wrongPermissions = await execute(missingPermissionsGateway, store(), approved);
+  assert.equal(wrongPermissions.status, 'INTERRUPTED_REQUIRES_REVIEW');
+  assert.deepEqual(missingPermissionsGateway.calls, ['CREATE_CHANNEL']);
   const uncertainGateway = gateway([old, doomed]);
   const uncertainStore = store();
   uncertainGateway.readResourceState = async () => { throw new Error('read after create failed'); };

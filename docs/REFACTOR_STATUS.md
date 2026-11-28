@@ -680,6 +680,48 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+B2: Real executor tests now exercise a stateful Discord fake through its
+adapter: known failure triggers compensation, while drift before dispatch,
+after write and before compensation preserves external edits and stops.
+The executor revalidates resolved targets before dispatch and rejects
+category overwrite changes requiring isolated maintenance. Discord does
+not provide atomic compare-and-swap against external Guild writers.
+Review follow-up: compare follow-up writes against the recorded state even
+for resources created by this plan; forbid added ViewChannel grants or
+removed ViewChannel denies on existing resources, and check Bot access
+before move/permission compensation. Closure remains blocked because approved
+plans do not yet bind concrete principal IDs and the stateful executor test
+does not yet exercise move/overwrite compensation end to end.
+
+B2 stateful fake now records channel state immediately after each adapter
+write. It covers private create/move/rename, overwrite changes, response
+loss and moving back, and distinguishes synced from unsynced children when
+category permissions change. Category changes with observed propagation
+risk are rejected. A rollback move checks destination sync state before
+writing. Existing private resources now reject new ViewChannel grants and
+removal of ViewChannel denials in forward preflight. The independent review
+still identifies concurrent category drift as a release risk.
+The fake does not constitute live Discord evidence or full composed executor
+rollback coverage. B2 remains held; B3-B5 have not begun.
+
+B2 in progress: concrete parent/overwrite targets are bound before dispatch
+and reused for Discord writes. Fake-adapter tests verify create and move carry
+the private overwrites in their initial payload and rename does not change
+them. Added an effective permission matrix and fresh Bot role preflight.
+Category sync now rejects conflicting tuples and verifies fresh parent/child
+equality where required. Independent review identified related child effects
+on category updates and intermediate move/rename identity as unverified.
+Wired shared identity resolution, kept undecodable entries out of successful
+deletion receipts, and restored saved overwrite tuples during rollback.
+Still required: composed Discord request/read-back and rollback acceptance
+including synced children. B2 remains a release hold. B3-B5 are unchanged.
+
+B2 work in progress after B1: fresh Discord inventory is used for read-back,
+including authoritative deletion lookup. The executor binds resolved parent ID
+and exact overwrite tuples before dispatch; mismatch holds for review.
+Effective access, inheritance, intermediate move/rename state and no-exposure
+acceptance are still outstanding. B2 remains a release hold.
+
 B1 local acceptance: transaction execution and writer locks now use permanent
 SQLite sidecars on a single host. The mandatory executor process-crash tests
 exercise takeover, preserved review holds and acknowledgement without replay.

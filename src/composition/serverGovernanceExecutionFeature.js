@@ -8,13 +8,18 @@ const { createDiscordGuildChannelInventoryAdapter } = require('../infrastructure
 const { createServerGovernanceIdentityResolver } = require('../infrastructure/discord/serverGovernanceIdentityResolver');
 const { createServerGovernanceResourceIdentityPolicy } = require('../domain/community/serverGovernanceResourceIdentityPolicy');
 
-function createServerGovernanceExecutionFeature({ resolveGuild, classifyResource } = {}) {
+function createGovernanceExecutionIdentityOptions({ resolveGuild, classifyResource, desiredState }) {
   const roleNames = Object.freeze({ everyone: '@everyone', ...Object.fromEntries(ROLES.map((role) => [role.key, role.name])), ...Object.fromEntries(GAME_REGISTRY.map((game) => [getGameRoleKey(game.id), getGameRoleName(game)])) });
-  const desiredState = buildFullGuildDesiredState();
   const identityResolver = createServerGovernanceIdentityResolver({ roleNames });
   const resourceIdentityPolicy = createServerGovernanceResourceIdentityPolicy({ desiredState });
-  const mutationGateway = createDiscordGuildStructureMutationGateway({ resolveGuild, classifyResource, roleNames, classifyInventory: resourceIdentityPolicy.classifyInventory, resolveRolesByKey: identityResolver.resolveRolesByKey });
-  const inventoryPort = createDiscordGuildChannelInventoryAdapter({ resolveGuild, classifyResource, classifyInventory: resourceIdentityPolicy.classifyInventory });
+  return { resolveGuild, classifyResource, roleNames, classifyInventory: resourceIdentityPolicy.classifyInventory, resolveRolesByKey: identityResolver.resolveRolesByKey };
+}
+
+function createServerGovernanceExecutionFeature({ resolveGuild, classifyResource } = {}) {
+  const desiredState = buildFullGuildDesiredState();
+  const identityOptions = createGovernanceExecutionIdentityOptions({ resolveGuild, classifyResource, desiredState });
+  const mutationGateway = createDiscordGuildStructureMutationGateway(identityOptions);
+  const inventoryPort = createDiscordGuildChannelInventoryAdapter(identityOptions);
   return Object.freeze({ serverGovernanceExecution: createServerGovernanceExecutionUseCase({ mutationGateway, desiredState }), readGuildInventory: (request) => inventoryPort.readGuildInventory(request) });
 }
-module.exports = { createServerGovernanceExecutionFeature };
+module.exports = { createServerGovernanceExecutionFeature, createGovernanceExecutionIdentityOptions };

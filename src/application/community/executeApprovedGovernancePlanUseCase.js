@@ -12,7 +12,7 @@ function same(value, expected) { return JSON.stringify(stable(value)) === JSON.s
 function matches(current, expected, requiredId = null) {
   if (!expected || !current) return !expected && Boolean(current);
   if (requiredId !== null && current.id !== requiredId) return false;
-  for (const key of ['id', 'type', 'name', 'parentId', 'parentCanonicalKey', 'canonicalKey', 'permissionSummary']) {
+  for (const key of ['id', 'type', 'name', 'parentId', 'parentCanonicalKey', 'canonicalKey', 'permissionSummary', 'permissionsSynced']) {
     if (!Object.prototype.hasOwnProperty.call(expected, key)) continue;
     if (!Object.prototype.hasOwnProperty.call(current, key) || !same(current[key], expected[key])) return false;
   }
@@ -21,13 +21,13 @@ function matches(current, expected, requiredId = null) {
 function postMatches(operation, current, resourceId) { return matches(current, operation.expectedSnapshot || {}, resourceId); }
 function isIrreversible(operation) { return [ApprovedOperationType.DELETE_CHANNEL, ApprovedOperationType.DELETE_CATEGORY].includes(operation.type); }
 function transactionId(plan) { return `gov-tx-${plan.planFingerprint}-${Date.now()}`; }
-async function invoke(gateway, operation, guildId, createdIds) {
+async function invoke(gateway, operation, guildId, createdIds, verifiedTarget) {
   const resourceId = operation.resourceId || createdIds.get(operation.canonicalTargetKey);
-  if (operation.type === ApprovedOperationType.CREATE_CATEGORY) return gateway.createCategory({ guildId, operation });
-  if (operation.type === ApprovedOperationType.CREATE_CHANNEL) return gateway.createChannel({ guildId, operation, parentResourceId: createdIds.get(operation.expectedSnapshot?.parentCanonicalKey) || null });
-  if (operation.type === ApprovedOperationType.MOVE_RESOURCE) return gateway.moveResource({ guildId, resourceId, operation, parentResourceId: createdIds.get(operation.expectedSnapshot?.parentCanonicalKey) || null });
+  if (operation.type === ApprovedOperationType.CREATE_CATEGORY) return gateway.createCategory({ guildId, operation, verifiedTarget });
+  if (operation.type === ApprovedOperationType.CREATE_CHANNEL) return gateway.createChannel({ guildId, operation, verifiedTarget, parentResourceId: createdIds.get(operation.expectedSnapshot?.parentCanonicalKey) || null });
+  if (operation.type === ApprovedOperationType.MOVE_RESOURCE) return gateway.moveResource({ guildId, resourceId, operation, verifiedTarget, parentResourceId: createdIds.get(operation.expectedSnapshot?.parentCanonicalKey) || null });
   if (operation.type === ApprovedOperationType.RENAME_RESOURCE) return gateway.renameResource({ guildId, resourceId, operation });
-  if (operation.type === ApprovedOperationType.UPDATE_PERMISSIONS) return gateway.updatePermissions({ guildId, resourceId, operation });
+  if (operation.type === ApprovedOperationType.UPDATE_PERMISSIONS) return gateway.updatePermissions({ guildId, resourceId, operation, verifiedTarget });
   if (operation.type === ApprovedOperationType.DELETE_CHANNEL) return gateway.deleteChannel({ guildId, resourceId, operation });
   return gateway.deleteCategory({ guildId, resourceId, operation });
 }
@@ -36,25 +36,29 @@ async function rollback(gateway, guildId, completed, checkpoint) {
   for (const item of [...completed].reverse()) {
     const { operation, resourceId, before, after } = item;
     if (isIrreversible(operation)) continue;
-    let dispatched = false;
     const created = [ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(operation.type);
-    const markDispatch = () => {
+    const markDispatch = async () => {
       checkpoint({ operationId: operation.operationId, resourceId, before: after, expected: before, phase: 'ROLLBACK_DISPATCHED' });
-      dispatched = true;
+      if (gateway.recheckBeforeMutation && !matches(await gateway.readResourceState({ guildId, resourceId }), after, resourceId)) {
+        throw new Error('RESOURCE_EXTERNALLY_CHANGED_BEFORE_COMPENSATION');
+      }
     };
     try {
       if (created) {
         const current = await gateway.readResourceState({ guildId, resourceId });
         if (!matches(current, after, resourceId) || await gateway.proveCreatedResourceUnused?.({ guildId, resourceId, after }) !== true) throw new Error('CREATED_RESOURCE_REQUIRES_MANUAL_REVIEW');
-        markDispatch();
+        await markDispatch();
         if (operation.type === ApprovedOperationType.CREATE_CATEGORY) await gateway.deleteCategory({ guildId, resourceId, operation }); else await gateway.deleteChannel({ guildId, resourceId, operation });
       } else {
         const current = await gateway.readResourceState({ guildId, resourceId });
         if (!matches(current, after)) throw new Error('RESOURCE_EXTERNALLY_CHANGED');
-        markDispatch();
+        if ([ApprovedOperationType.MOVE_RESOURCE, ApprovedOperationType.UPDATE_PERMISSIONS].includes(operation.type)) {
+          await gateway.assertCompensationAccess?.({ guildId, before, current });
+        }
+        await markDispatch();
         if (operation.type === ApprovedOperationType.RENAME_RESOURCE) await gateway.renameResource({ guildId, resourceId, operation: { ...operation, expectedSnapshot: before } });
-        else if (operation.type === ApprovedOperationType.MOVE_RESOURCE) await gateway.moveResource({ guildId, resourceId, operation: { ...operation, expectedSnapshot: before }, parentResourceId: before.parentId });
-        else if (operation.type === ApprovedOperationType.UPDATE_PERMISSIONS) await gateway.updatePermissions({ guildId, resourceId, operation: { ...operation, permission: { previous: before.permissionSummary || [] } } });
+        else if (operation.type === ApprovedOperationType.MOVE_RESOURCE) await gateway.moveResource({ guildId, resourceId, operation: { ...operation, expectedSnapshot: before }, parentResourceId: before.parentId, verifiedTarget: before });
+        else if (operation.type === ApprovedOperationType.UPDATE_PERMISSIONS) await gateway.updatePermissions({ guildId, resourceId, operation: { ...operation, expectedSnapshot: before }, verifiedTarget: before });
       }
       const restored = await gateway.readResourceState({ guildId, resourceId });
       if (created ? restored !== null : !matches(restored, before, resourceId)) throw new Error('ROLLBACK_READBACK_MISMATCH');
@@ -62,7 +66,7 @@ async function rollback(gateway, guildId, completed, checkpoint) {
       checkpoint(null, results);
     } catch (error) {
       results.push(Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.ROLLBACK_FAILED, failure: failure(GovernanceExecutionFailure.ROLLBACK_FAILED, error.message) }));
-      if (dispatched) break;
+      break;
     }
   }
   return Object.freeze(results);
@@ -124,22 +128,41 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         const resourceId = operation.resourceId || createdIds.get(operation.canonicalTargetKey) || null;
         const before = resourceId ? await mutationGateway.readResourceState({ guildId, resourceId }) : null;
         const expectedBefore = expectedStates.get(resourceId) || operation.currentSnapshot;
-        if (operation.resourceId && !matches(before, expectedBefore, operation.resourceId)) throw Object.assign(new Error('precondition'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, operation });
+        if (resourceId && !matches(before, expectedBefore, resourceId)) throw Object.assign(new Error('precondition'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, operation, requiresReview: true, observed: before });
         if (isIrreversible(operation)) {
           if (isProtectedResource(before || {})) throw Object.assign(new Error('protected'), { code: GovernanceExecutionFailure.PROTECTED_RESOURCE, operation });
           if (operation.type === ApprovedOperationType.DELETE_CATEGORY && (await mutationGateway.readInventory({ guildId })).some((resource) => resource.parentId === resourceId)) throw Object.assign(new Error('children'), { code: GovernanceExecutionFailure.UNEXPECTED_CHILD_RESOURCE, operation });
         }
-        const intent = { operationId: operation.operationId, type: operation.type, canonicalTargetKey: operation.canonicalTargetKey, resourceId, before, expected: operation.expectedSnapshot, phase: 'DISPATCHED' };
+        const expected = !isIrreversible(operation) && mutationGateway.resolveExpectedState
+          ? await mutationGateway.resolveExpectedState({ guildId, operation, before })
+          : operation.expectedSnapshot;
+        const intent = { operationId: operation.operationId, type: operation.type, canonicalTargetKey: operation.canonicalTargetKey, resourceId, before, expected, phase: 'DISPATCHED' };
         transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: intent, operations: [...operationResults, Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.RUNNING, startedAt: now() })] } });
         pendingWrite = intent;
-        const result = await invoke(mutationGateway, operation, guildId, createdIds);
+        if (mutationGateway.recheckBeforeMutation && resourceId) {
+          const current = await mutationGateway.readResourceState({ guildId, resourceId });
+          if (!matches(current, before, resourceId)) {
+            throw Object.assign(new Error('Resource changed before dispatch'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, requiresReview: true, writeNotApplied: true, observed: current });
+          }
+        }
+        if (mutationGateway.recheckBeforeMutation && !isIrreversible(operation)) {
+          let refreshed;
+          try { refreshed = await mutationGateway.resolveExpectedState({ guildId, operation, before }); }
+          catch (error) {
+            throw Object.assign(new Error('Write prerequisites became unavailable: ' + error.message), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, requiresReview: true, writeNotApplied: true });
+          }
+          if (!same(expected, refreshed)) {
+            throw Object.assign(new Error('Resolved write prerequisites changed'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, requiresReview: true, writeNotApplied: true, observed: refreshed });
+          }
+        }
+        const result = await invoke(mutationGateway, operation, guildId, createdIds, mutationGateway.resolveExpectedState ? expected : undefined);
         const resultingResourceId = result?.resourceId || resourceId;
         pendingWrite = { ...intent, resourceId: resultingResourceId, phase: 'AWAITING_VERIFICATION' };
         transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite } });
         if ([ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(operation.type)) createdIds.set(operation.canonicalTargetKey, resultingResourceId);
         const after = await mutationGateway.readResourceState({ guildId, resourceId: resultingResourceId });
-        if (isIrreversible(operation) && after) throw Object.assign(new Error('delete postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
-        if (!isIrreversible(operation) && !postMatches(operation, after, resultingResourceId)) throw Object.assign(new Error('postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
+        if (isIrreversible(operation) && after !== null) throw Object.assign(new Error('delete postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
+        if (!isIrreversible(operation) && !postMatches({ expectedSnapshot: expected }, after, resultingResourceId)) throw Object.assign(new Error('postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation, observed: after });
         expectedStates.set(resultingResourceId, after || expectedBefore);
         const operationResult = Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.SUCCEEDED, startedAt: now(), finishedAt: now(), resultingResourceId }); operationResults.push(operationResult); completed.push({ operation, resourceId: resultingResourceId, before, after }); transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: null, operations: [...operationResults] } });
         pendingWrite = null;
@@ -147,10 +170,10 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
       const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status: GovernanceTransactionState.SUCCEEDED, operationResults, irreversibleOperationsCompleted: completed.filter((item) => isIrreversible(item.operation)).map((item) => item.operation.operationId), finalVerification: Object.freeze({ status: 'VERIFIED' }), auditReference: id });
       transactionStore.updateTransaction({ transactionId: id, patch: { status: receipt.status, receipt } }); return receipt;
     } catch (error) {
-      if (pendingWrite && (pendingWrite.phase === 'AWAITING_VERIFICATION' || error?.writeNotApplied !== true)) {
+      if (error?.requiresReview || (pendingWrite && (pendingWrite.phase === 'AWAITING_VERIFICATION' || error?.writeNotApplied !== true))) {
         const status = 'INTERRUPTED_REQUIRES_REVIEW';
-        const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status, operationResults, finalVerification: failure('WRITE_OUTCOME_UNCONFIRMED'), auditReference: id });
-        transactionStore.updateTransaction({ transactionId: id, patch: { status, pendingWrite, receipt } });
+        const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status, operationResults, finalVerification: failure(error.requiresReview ? error.code : 'WRITE_OUTCOME_UNCONFIRMED'), auditReference: id });
+        transactionStore.updateTransaction({ transactionId: id, patch: { status, pendingWrite, reviewEvidence: { observed: error.observed ?? null, operationId: error.operation?.operationId ?? pendingWrite?.operationId ?? null }, receipt } });
         return receipt;
       }
       const failureCode = error.code || GovernanceExecutionFailure.DISCORD_WRITE_FAILED; operationResults.push(Object.freeze({ operationId: error.operation?.operationId || null, state: GovernanceOperationState.FAILED, failure: failure(failureCode, error.message), finishedAt: now() }));

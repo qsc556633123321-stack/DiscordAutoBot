@@ -57,6 +57,28 @@ claim about the current production Guild.
 
 ## Known limitations and rollout condition
 
+### B2 Discord concurrency boundary
+
+Kuro's journal lock excludes Kuro workers, not Guild administrators, other
+bots, or Discord-side activity. Pre-dispatch and read-back comparisons
+detect observable drift; they are not compare-and-swap or a Guild-wide lock.
+Detected drift stops execution and retains journal evidence. A lost Discord
+reply is not permission to retry or compensate.
+
+The approved executor refuses changed category overwrites (including
+compensation) because synced children can change as an immediate side effect.
+For those changes, an administrator must arrange an isolated maintenance
+window, disable Kuro execution, pause other writers, take a fresh inventory
+of the category and every child, and explicitly review synchronized,
+unsynchronized, unknown, and protected children. If other writers cannot be
+excluded or private visibility cannot be preserved, do not proceed. Any
+separately authorized administrator change requires fresh read-back of the
+category and children, followed by a new preview and plan. Do not retry the
+old plan or bypass the automatic rejection.
+
+Stateful fake tests are local evidence of Kuro's request and receipt
+behavior, not live Discord or production verification.
+
 The V1 command still exits nonzero for B2 through B5. For B1, the mandatory
 execution-safety suite kills a real executor process with a fake gateway at
 five boundaries and verifies post-death takeover, review hold retention,
