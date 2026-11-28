@@ -6,9 +6,10 @@ const next = require('next');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const { dashboardWritesEnabled, getCookieSigningSecret } = require('./dashboardSecurityConfig');
+const { createDashboardGovernanceExecution, snowflake } = require('./governance-execution');
 const PORT = process.env.API_PORT || process.env.PORT || 4000;
 const SERVE_WEB = process.env.DASHBOARD_SERVE_WEB === 'true';
-function createDashboardApp({ db = require('./db'), discord = require('./discord'), previewCommunityLayout = require('./community-preview').previewCommunityLayout, fetch = globalThis.fetch } = {}) {
+function createDashboardApp({ db = require('./db'), discord = require('./discord'), previewCommunityLayout = require('./community-preview').previewCommunityLayout, fetch = globalThis.fetch, governanceExecution, canExecuteGovernanceWrites = dashboardWritesEnabled } = {}) {
 const {
   getBotStatus,
   getGuildChannels,
@@ -298,6 +299,30 @@ app.get('/api/guilds/:guildId/governance-history', requireSession, safeJson(asyn
   if (!await requireManageableGuild(req, res, req.params.guildId)) return;
   res.json({ ok: true, ...(require('./governance-history').getGovernanceHistory(req.params.guildId)) });
 }, { plans: [], decisions: [], audit: [] }));
+
+app.post('/api/guilds/:guildId/governance-execution', requireSession, asyncRoute(async (req, res) => {
+  if (req.get('origin') !== new URL(WEB_URL).origin || !req.is('application/json')) {
+    return res.status(403).json({ ok: false, error: 'governance_origin_rejected' });
+  }
+  if (!canExecuteGovernanceWrites()) return res.status(403).json({ ok: false, error: 'dashboard_read_only' });
+  const guildId = req.params.guildId, actorId = req.session.user?.id;
+  const { confirmation, deleteConfirmation } = req.body || {};
+  if (!snowflake(guildId) || !snowflake(actorId) || typeof confirmation !== 'string' || confirmation.length > 128 ||
+      (deleteConfirmation !== undefined && (typeof deleteConfirmation !== 'string' || deleteConfirmation.length > 128))) {
+    return res.status(400).json({ ok: false, error: 'invalid_governance_request' });
+  }
+  try {
+    if (!await requireManageableGuild(req, res, guildId)) return;
+    const service = governanceExecution ?? createDashboardGovernanceExecution({ request: discord.discordFetch });
+    const receipt = await service.execute({ guildId, actorId, confirmation, deleteConfirmation });
+    const code = receipt.finalVerification?.code || null;
+    const status = code === 'FEATURE_DISABLED' || code === 'GOVERNANCE_AUTHORIZATION_REQUIRED' ? 403 : receipt.status === 'SUCCEEDED' ? 200 : 409;
+    return res.status(status).json({ ok: status === 200, status: receipt.status, transactionId: receipt.transactionId, planFingerprint: receipt.planFingerprint, code });
+  } catch (error) {
+    const denied = error.code === 'GOVERNANCE_AUTHORIZATION_REQUIRED';
+    return res.status(denied ? 403 : 503).json({ ok: false, error: denied ? 'governance_authorization_required' : 'governance_outcome_unconfirmed' });
+  }
+}));
 
 app.get('/api/bot/status', requireSession, safeJson(async (req, res) => {
   res.json({ ok: true, ...(await getBotStatus()) });

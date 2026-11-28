@@ -16,7 +16,8 @@ const ROUTE_ONLY_COMMANDS = Object.freeze({
   'server-governance-preview': '../../presentation/commands/serverGovernancePreviewCommand',
   'server-governance-dry-run': '../../presentation/commands/serverGovernanceDryRunCommand',
   'server-governance-review': '../../presentation/commands/serverGovernanceReviewCommand',
-  'server-governance-plan': '../../presentation/commands/serverGovernancePlanCommand'
+  'server-governance-plan': '../../presentation/commands/serverGovernancePlanCommand',
+  'server-governance-execute': '../../presentation/commands/serverGovernanceExecuteCommand'
 });
 
 function loadCommandMap(commandMap) {

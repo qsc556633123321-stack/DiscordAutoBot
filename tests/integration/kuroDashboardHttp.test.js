@@ -11,15 +11,22 @@ test('OAuth callback is single use; durable session authorizes only managed guil
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-session-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let exchanges = 0;
+  let governanceCalls = 0;
+  let writesEnabled = false;
+  const guildId = '123456789012345678', actorId = '123456789012345679';
   const upstream = async url => {
     if (url.endsWith('/oauth2/token')) { exchanges++; return Response.json({ access_token: 'local-only-access', expires_in: 3600 }); }
     assert.ok(url.endsWith('/users/@me'));
-    return Response.json({ id: 'manager' });
+    return Response.json({ id: actorId });
   };
   const start = async () => {
     const app = createDashboardApp({ db: createDashboardSessionStore(directory, 'x'.repeat(32)), discord: {
-      getManageableGuilds: async () => [{ id: 'one' }], getGuildRoles: async id => { assert.equal(id, 'one'); return []; }
-    }, previewCommunityLayout: () => assert.fail(), fetch: upstream });
+      getManageableGuilds: async () => [{ id: 'one' }, { id: guildId }], getGuildRoles: async id => { assert.equal(id, 'one'); return []; }
+    }, canExecuteGovernanceWrites: () => writesEnabled, governanceExecution: { async execute(input) {
+      governanceCalls++;
+      assert.deepEqual(input, { guildId, actorId, confirmation: 'test', deleteConfirmation: 'separate-test' });
+      return { status: 'ABORTED', finalVerification: { code: 'FEATURE_DISABLED', detail: 'not-public' } };
+    } }, previewCommunityLayout: () => assert.fail(), fetch: upstream });
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => new Promise(resolve => server.close(resolve)));
@@ -39,6 +46,22 @@ test('OAuth callback is single use; durable session authorizes only managed guil
   const restarted = await start();
   assert.equal((await restarted('/api/guilds/one/roles', authenticated)).status, 200);
   assert.equal((await restarted('/api/guilds/two/roles', authenticated)).status, 403);
+  const endpoint = '/api/guilds/' + guildId + '/governance-execution';
+  const payload = JSON.stringify({ actorId: 'untrusted-client', confirmation: 'test', deleteConfirmation: 'separate-test' });
+  const write = origin => ({ method: 'POST', body: payload, headers: { ...authenticated.headers, 'content-type': 'application/json', ...(origin ? { origin } : {}) } });
+  assert.equal((await restarted(endpoint, write())).status, 403);
+  assert.equal((await restarted(endpoint, write('https://untrusted.example'))).status, 403);
+  const trusted = new URL(process.env.DASHBOARD_WEB_URL || 'http://localhost:3000').origin;
+  const readOnly = await restarted(endpoint, write(trusted));
+  assert.equal(readOnly.status, 403);
+  assert.equal((await readOnly.json()).error, 'dashboard_read_only');
+  assert.equal(governanceCalls, 0);
+  writesEnabled = true;
+  assert.equal((await restarted('/api/guilds/123456789012345680/governance-execution', write(trusted))).status, 403);
+  const denied = await restarted(endpoint, write(trusted));
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { ok: false, status: 'ABORTED', code: 'FEATURE_DISABLED' });
+  assert.equal(governanceCalls, 1);
   assert.equal((await restarted('/auth/logout', { ...authenticated, method: 'POST' })).status, 200);
   assert.equal((await request('/api/me', authenticated)).status, 401);
 });

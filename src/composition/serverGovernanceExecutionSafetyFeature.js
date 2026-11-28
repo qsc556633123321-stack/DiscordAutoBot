@@ -7,15 +7,15 @@ const { createJsonGovernanceReviewDecisionStore } = require('../infrastructure/s
 const { getServerGovernanceConfiguration } = require('../core/serverGovernanceConfiguration');
 const { createGovernanceExecutionIdentityOptions } = require('./serverGovernanceExecutionFeature');
 
-// Intentionally unregistered: public governance execution remains disabled.
 function createServerGovernanceExecutionSafetyFeature({ resolveGuild, classifyResource, transactionStore = createJsonGovernanceExecutionTransactionStore(), planStore = createJsonGovernanceApprovedPlanStore(), decisionStore = createJsonGovernanceReviewDecisionStore(), mutationGateway, configuration = getServerGovernanceConfiguration() } = {}) {
   const desiredState = buildFullGuildDesiredState();
   const gateway = mutationGateway ?? createDiscordGovernancePlanExecutionAdapter(createGovernanceExecutionIdentityOptions({ resolveGuild, classifyResource, desiredState }));
-  const executeApprovedPlan = createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutationGateway: gateway, executionEnabled: configuration.executionEnabled });
+  const executionEnabled = configuration.governanceEnabled !== false && configuration.executionEnabled === true;
+  const executeApprovedPlan = createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutationGateway: gateway, executionEnabled });
   return Object.freeze({ serverGovernanceExecutionSafety: Object.freeze({
     async execute({ guildId, actorId, confirmation, deleteConfirmation }) {
       const request = { guildId, actorId, confirmation, deleteConfirmation, freshDesiredState: desiredState };
-      if (!configuration.executionEnabled) return executeApprovedPlan.execute(request);
+      if (!executionEnabled) return executeApprovedPlan.execute(request);
       const authorize = async () => {
         try {
           const guild = await resolveGuild?.(guildId);

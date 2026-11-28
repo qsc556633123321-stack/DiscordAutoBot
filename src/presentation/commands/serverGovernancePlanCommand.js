@@ -2,7 +2,8 @@ const { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } = require('disc
 const { createServerGovernanceApprovedPlanFeature } = require('../../composition/serverGovernanceApprovedPlanFeature');
 const { hasPermission } = require('../../modules/interactions/permissionGuard');
 const { renderApprovedPlan, renderPlanVerification } = require('../community/serverGovernanceApprovedPlanRenderer');
-const data = new SlashCommandBuilder().setName('server-governance-plan').setDescription('Compile and verify immutable governance plans.').setDefaultMemberPermissions(PermissionFlagsBits.Administrator).addStringOption((option) => option.setName('action').setDescription('Plan action').setRequired(true).addChoices({ name: 'compile', value: 'compile' }, { name: 'show', value: 'show' }, { name: 'verify', value: 'verify' }));
+const { requiredConfirmation, requiredDeleteConfirmation } = require('../../domain/community/governanceExecutionTransaction');
+const data = new SlashCommandBuilder().setName('server-governance-plan').setDescription('Compile and verify immutable governance plans.').setDefaultMemberPermissions(PermissionFlagsBits.Administrator).addStringOption((option) => option.setName('action').setDescription('Plan action').setRequired(true).addChoices({ name: 'compile', value: 'compile' }, { name: 'show', value: 'show' }, { name: 'verify', value: 'verify' }, { name: 'prepare confirmation', value: 'confirmation' }));
 function createServerGovernancePlanCommand({ createFeature = createServerGovernanceApprovedPlanFeature } = {}) {
   return { data, async execute(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -12,6 +13,21 @@ function createServerGovernancePlanCommand({ createFeature = createServerGoverna
     const action = interaction.options.getString('action', true);
     if (action === 'compile') { const result = await feature.serverGovernanceApprovedPlan.compile({ guildId: interaction.guild.id, actorId: interaction.user.id }); return interaction.editReply(renderApprovedPlan(result.plan)); }
     if (action === 'verify') return interaction.editReply(renderPlanVerification(await feature.serverGovernanceApprovedPlan.verify({ guildId: interaction.guild.id, actorId: interaction.user.id })));
+    if (action === 'confirmation') {
+      const request = { guildId: interaction.guild.id, actorId: interaction.user.id };
+      const record = feature.serverGovernanceApprovedPlan.latest(request);
+      if (record?.storageStatus !== 'ACTIVE' || record.plan.status !== 'READY_FOR_EXECUTION_REVIEW') return interaction.editReply('No active executable plan.');
+      const verification = await feature.serverGovernanceApprovedPlan.verify(request);
+      if (verification.status !== 'VALID') return interaction.editReply(renderPlanVerification(verification));
+      if (feature.serverGovernanceApprovedPlan.latest(request)?.plan?.planFingerprint !== record.plan.planFingerprint) return interaction.editReply('The active plan changed. Review it again.');
+      const input = { ...request, planFingerprint: record.plan.planFingerprint };
+      const deleteTargets = record.plan.operations.filter(item => ['DELETE_CHANNEL', 'DELETE_CATEGORY'].includes(item.type)).map(item => `${item.operationId}:${item.resourceId || item.canonicalTargetKey}`);
+      return interaction.editReply([
+        'Verified fingerprint: ' + input.planFingerprint,
+        'Execution confirmation: ' + requiredConfirmation(input),
+        ...(deleteTargets.length ? ['Irreversible targets: ' + deleteTargets.length, 'Separate deletion confirmation: ' + requiredDeleteConfirmation({ ...input, deleteTargets })] : [])
+      ].join('\n'));
+    }
     return interaction.editReply(renderApprovedPlan(feature.serverGovernanceApprovedPlan.latest({ guildId: interaction.guild.id })?.plan));
   } };
 }

@@ -6,3 +6,14 @@ const plan = { status: 'NO_CHANGES', planFingerprint: 'gov-plan', summary: {}, b
 const feature = { serverGovernanceApprovedPlan: { compile: async () => ({ plan }), latest: () => ({ plan }), verify: async () => ({ status: 'VALID', blockers: [] }) } };
 const command = createServerGovernancePlanCommand({ createFeature: () => feature });
 command.execute(interaction('compile')).then(async () => { const denied = interaction('show', false); await command.execute(denied); assert.equal(String(denied.replies[0]).includes('Administrator'), true); assert.equal(command.data.name, 'server-governance-plan'); console.log('Server governance plan command tests passed.'); });
+
+void (async () => {
+  const active = { storageStatus: 'ACTIVE', plan: { ...plan, status: 'READY_FOR_EXECUTION_REVIEW', operations: [{ type: 'DELETE_CHANNEL', operationId: 'delete', resourceId: 'channel' }] } };
+  const input = interaction('confirmation');
+  const handler = createServerGovernancePlanCommand({ createFeature: () => ({ serverGovernanceApprovedPlan: {
+    latest: () => active, verify: async () => ({ status: 'VALID', blockers: [] })
+  } }) });
+  await handler.execute(input);
+  assert.match(input.replies[0], /Execution confirmation: EXECUTE_/);
+  assert.match(input.replies[0], /Separate deletion confirmation: DELETE_/);
+})();

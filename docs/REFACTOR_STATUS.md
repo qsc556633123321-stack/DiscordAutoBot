@@ -680,6 +680,14 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-29: B4 now registers its Discord admin subcommand and a same-origin,
+session- and guild-checked REST execution endpoint. Both route to the shared
+executor and remain off by default. The Dashboard read-only flag also blocks
+the endpoint. Discord plan confirmation is separate from delete confirmation.
+B2 dry-run now rejects a stale saved plan before preview simulation. Remaining
+holds: B2 bound-plan dry-run and cross-surface QA, B4 approvals/receipts and
+final reconciliation, B5 applied ordering and final inventory evidence.
+
 2026-11-29: B3 independent offline review passed seven backup tests and a
 separate CLI repair drill. The release gate retains the mandatory backup
 suite; its static backup hold is removed. See the backup runbook for the

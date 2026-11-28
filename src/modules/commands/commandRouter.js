@@ -45,7 +45,8 @@ const ROUTES = Object.freeze({
     'server-governance-preview': { target: 'server-governance-preview' },
     'server-governance-dry-run': { target: 'server-governance-dry-run' },
     'server-governance-review': { target: 'server-governance-review' },
-    'server-governance-plan': { target: 'server-governance-plan' }
+    'server-governance-plan': { target: 'server-governance-plan' },
+    'server-governance-execute': { target: 'server-governance-execute' }
   },
   dev: {
     'audit-commands': { target: 'dev-audit-commands' },

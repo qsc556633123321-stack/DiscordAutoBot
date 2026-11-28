@@ -23,7 +23,10 @@ The final reconciliation release test applies the approved target shape to a fak
 
 The transaction layer records operation state, receipts, rollback evidence, and interrupted transactions. It is covered for rename, move, permission, and delete write failures; stale/permission drift; protected and unexpected-child deletion guards; early rollback; irreversible partial rollback; duplicate execution; confirmation mismatch; tampered plans; and restart recovery.
 
-Execution is intentionally **not public**: no slash command or dashboard action invokes it. `SERVER_GOVERNANCE_EXECUTION_ENABLED` stays `false` unless separately authorized. A deployment review must set `SERVER_GOVERNANCE_ENABLED=true` explicitly and retain execution disabled until the exact approved plan and live read-only validation are signed off. No `.env` file is changed by this release.
+The local candidate registers the Administrator-only execution subcommand
+and implements a separately gated REST HTTP endpoint. Execution stays
+disabled by default. Do not enable it until the remaining acceptance holds
+and separate production authorization are resolved. No `.env` file changed.
 
 ## State and deployment procedure
 
@@ -43,7 +46,9 @@ The non-executing smoke checklist is: bot readiness, command registration, dashb
 - No release task SSHed to Vultr, restarted PM2, enabled execution, or mutated a Discord guild.
 - `channelDelete.js` is unchanged.
 - Legacy structural mutation routes remain centrally blocked while governance mode is enabled, preventing parallel mutation paths.
-- Command registry review remains 72 deployed command definitions: seven main routes plus 65 compatibility aliases; no duplicate names and no public governance execution command.
+- Registry verification covers 72 top-level definitions: seven main routes
+  and 65 compatibility aliases. The administrator-only execution subcommand
+  is routed under `/admin`, not exposed as a standalone compatibility alias.
 
 ## Kuro AI V1.0 authoritative release condition
 
@@ -71,10 +76,11 @@ claim about the current production Guild.
   rollback; the CLI attestation does not stop processes. A missing or divergent
   live journal is a hard stop for live repair. The isolated drill does not
   recover deleted Discord resources or messages.
-- **B4:** The Discord command prototype is unregistered. The Dashboard's
-  guild-authorized history endpoint provides read-only receipt summaries;
-  the shared mutation transport, approval UI and final reconciliation are
-  not wired end to end.
+- **B4:** The Discord subcommand and Dashboard REST endpoint share the
+  executor. Dashboard writes require the existing write flag and both
+  governance flags. HTTP boundary and transport tests passed offline.
+  Dashboard approval UI, full receipts, and end-to-end reconciliation
+  are still outstanding.
 - **B5:** The acceptance fixture covers shared areas, role visibility,
   protected resources and order drift. Order drift requires review;
   a full applied workflow is not yet verified.
@@ -101,7 +107,9 @@ old plan or bypass the automatic rejection.
 Stateful fake tests are local evidence of Kuro's request and receipt
 behavior, not live Discord or production verification.
 
-The V1 command still exits nonzero for B2 through B5. For B1, the mandatory
+The V1 command still exits nonzero for B2, B4, and B5. B3 passed independent
+isolated backup and CLI restore verification; its tests remain mandatory.
+For B1, the mandatory
 execution-safety suite kills a real executor process with a fake gateway at
 five boundaries and verifies post-death takeover, review hold retention,
 and original-plan rejection even after acknowledgement. A paused owner

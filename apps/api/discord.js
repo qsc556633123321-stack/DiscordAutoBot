@@ -130,4 +130,4 @@ async function getBotStatus() {
   return { ready: true, tag: bot.discriminator === '0' ? bot.username : `${bot.username}#${bot.discriminator}`, id: bot.id, guilds: null, uptime: process.uptime(), permissions: ['Discord REST', 'OAuth2 Dashboard'] };
 }
 
-module.exports = { getBotStatus, getGuildChannels, getGuildRoles, getGuildStructure, getManageableGuilds, previewAutoOrganize, publishPanel, resolveGuildSnapshot, sendAnnouncement };
+module.exports = { discordFetch, getBotStatus, getGuildChannels, getGuildRoles, getGuildStructure, getManageableGuilds, previewAutoOrganize, publishPanel, resolveGuildSnapshot, sendAnnouncement };
