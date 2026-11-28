@@ -43,6 +43,30 @@ updateJsonStrict(shared, () => {
   return { first: 1 };
 });
 assert.deepEqual(updateJsonStrict(shared, current => ({ ...current, other: 1 })), { first: 1, other: 1 });
+
+const transactionModule = require.resolve('../../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore');
+for (const phase of ['BEFORE_INTENT', 'DISPATCHED', 'AWAITING_VERIFICATION', 'VERIFIED']) {
+  const crashPath = path.join(directory, phase + '.json');
+  const child = spawnSync(process.execPath, ['-e', `
+    const [modulePath, filePath, phase] = process.argv.slice(1);
+    const store = require(modulePath).createJsonGovernanceExecutionTransactionStore({ filePath });
+    const guildId = 'guild-a', ownerToken = 'original', transactionId = 'original-tx';
+    if (!store.acquireLock({ guildId, planFingerprint: 'plan', ownerToken })) process.exit(2);
+    store.createTransaction({ transaction: { guildId, ownerToken, transactionId, status: 'EXECUTING' } });
+    if (phase !== 'BEFORE_INTENT') store.updateTransaction({ transactionId, patch: {
+      pendingWrite: phase === 'VERIFIED' ? null : { operationId: 'op-1', phase },
+      operations: phase === 'VERIFIED' ? [{ operationId: 'op-1', state: 'SUCCEEDED' }] : []
+    } });
+    process.exit(71);
+  `, transactionModule, crashPath, phase], { timeout: 10000 });
+  assert.equal(child.status, 71, child.stderr?.toString());
+  const reopened = createJsonGovernanceExecutionTransactionStore({ filePath: crashPath });
+  const held = reopened.findActiveTransaction({ guildId: 'guild-a' });
+  assert.equal(held.transactionId, 'original-tx');
+  assert.equal(reopened.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan', ownerToken: 'replacement' }), false);
+  if (phase === 'VERIFIED') assert.equal(held.operations[0].state, 'SUCCEEDED');
+  else assert.equal(held.pendingWrite?.phase, phase === 'BEFORE_INTENT' ? undefined : phase);
+}
 assert.equal(first.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-a' }), true);
 assert.equal(second.acquireLock({ guildId: 'guild-a', planFingerprint: 'plan-a', ownerToken: 'owner-b' }), false);
 assert.equal(first.releaseLock({ guildId: 'guild-a', ownerToken: 'owner-a' }), true);

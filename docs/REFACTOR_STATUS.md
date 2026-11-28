@@ -680,6 +680,14 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-28: V1 release gate explicitly refuses approval while any of the five
+governance acceptance areas lack evidence. Independent child exits across four
+journal phases preserve the transaction and block a second owner. Recovery
+now refuses to mark a transaction interrupted under an existing owner.
+Unclassified Discord dispatch errors now require review by default.
+Next: kernel-owned lock takeover with retained review holds and fake executor
+crash injection. Stale lock takeover itself is not implemented.
+
 2026-11-28: The release gate now rejects architecture scores below 100 or any
 reverse edge and includes Dashboard HTTP, build and production npm audit.
 Fixed the production startup wrapper and required encrypted session storage

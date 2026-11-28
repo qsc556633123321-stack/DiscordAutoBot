@@ -1,5 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const { governanceDocument } = require('./governanceJsonDocument');
 
 const GOVERNANCE_EXECUTION_TRANSACTIONS_FILE = path.join(__dirname, '..', '..', 'data', 'server-governance-execution-transactions.json');
@@ -42,7 +43,13 @@ function createJsonGovernanceExecutionTransactionStore({ filePath = GOVERNANCE_E
     createTransaction({ transaction }) { update((root) => { const guild = root.guilds[transaction.guildId] || { transactions: [], audit: [], lock: null }; root.guilds[transaction.guildId] = { ...guild, transactions: [...guild.transactions, { ...transaction }] }; return root; }); },
     updateTransaction({ transactionId, patch }) { update((root) => { for (const [guildId, guild] of Object.entries(root.guilds)) { const index = guild.transactions.findIndex((item) => item.transactionId === transactionId); if (index >= 0) { const transactions = [...guild.transactions]; transactions[index] = { ...transactions[index], ...patch, updatedAt: new Date().toISOString() }; root.guilds[guildId] = { ...guild, transactions }; break; } } return root; }); },
     recordAudit({ guildId, ...event }) { update((root) => { const guild = root.guilds[guildId] || { transactions: [], audit: [], lock: null }; root.guilds[guildId] = { ...guild, audit: [...guild.audit, { guildId, ...event }] }; return root; }); },
-    recoverInterrupted({ guildId }) { let recovered = 0; update((root) => { const guild = root.guilds[guildId] || { transactions: [], audit: [], lock: null }; const transactions = guild.transactions.map((item) => active.has(item.status) ? (recovered += 1, { ...item, status: 'INTERRUPTED_REQUIRES_REVIEW', updatedAt: new Date().toISOString() }) : item); root.guilds[guildId] = { ...guild, transactions, audit: recovered ? [...guild.audit, { guildId, event: 'INTERRUPTED_REQUIRES_REVIEW', timestamp: new Date().toISOString() }] : guild.audit }; return root; }); return recovered; },
+    recoverInterrupted({ guildId }) {
+      const ownerToken = randomUUID();
+      if (!lockCoordinator.acquire({ guildId, ownerToken })) return 0;
+      try {
+        let recovered = 0; update((root) => { const guild = root.guilds[guildId] || { transactions: [], audit: [], lock: null }; if (guild.lock) return root; const transactions = guild.transactions.map((item) => active.has(item.status) ? (recovered += 1, { ...item, status: 'INTERRUPTED_REQUIRES_REVIEW', updatedAt: new Date().toISOString() }) : item); root.guilds[guildId] = { ...guild, transactions, audit: recovered ? [...guild.audit, { guildId, event: 'INTERRUPTED_REQUIRES_REVIEW', timestamp: new Date().toISOString() }] : guild.audit }; return root; }); return recovered;
+      } finally { lockCoordinator.release({ guildId, ownerToken }); }
+    },
     listTransactions({ guildId }) { return Object.freeze([...(read().guilds[guildId]?.transactions || [])]); },
     listAudit({ guildId }) { return Object.freeze([...(read().guilds[guildId]?.audit || [])]); }
   });

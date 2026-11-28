@@ -90,7 +90,13 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
     }
     if (verification.status !== 'VALID') { transactionStore.releaseLock({ guildId, ownerToken }); return abort(verification.blockers[0]); }
     const id = transactionId(plan); const transaction = { transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, ownerToken, status: GovernanceTransactionState.LOCKED, startedAt, operations: [] };
-    transactionStore.createTransaction({ transaction }); transactionStore.recordAudit({ guildId, transactionId: id, planFingerprint: plan.planFingerprint, actorId, event: 'LOCKED', timestamp: now() });
+    try {
+      transactionStore.createTransaction({ transaction });
+      transactionStore.recordAudit({ guildId, transactionId: id, planFingerprint: plan.planFingerprint, actorId, event: 'LOCKED', timestamp: now() });
+    } catch (error) {
+      transactionStore.releaseLock({ guildId, ownerToken });
+      throw error;
+    }
     const completed = []; const operationResults = []; const createdIds = new Map(); const expectedStates = new Map(); let irreversibleEntered = false;
     let pendingWrite = null;
     try {
@@ -116,21 +122,21 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         const after = await mutationGateway.readResourceState({ guildId, resourceId: resultingResourceId });
         if (isIrreversible(operation) && after) throw Object.assign(new Error('delete postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
         if (!isIrreversible(operation) && !postMatches(operation, after, resultingResourceId)) throw Object.assign(new Error('postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
-        pendingWrite = null;
         expectedStates.set(resultingResourceId, after || expectedBefore);
         const operationResult = Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.SUCCEEDED, startedAt: now(), finishedAt: now(), resultingResourceId }); operationResults.push(operationResult); completed.push({ operation, resourceId: resultingResourceId, before, after }); transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: null, operations: [...operationResults] } });
+        pendingWrite = null;
       }
       const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status: GovernanceTransactionState.SUCCEEDED, operationResults, irreversibleOperationsCompleted: completed.filter((item) => isIrreversible(item.operation)).map((item) => item.operation.operationId), finalVerification: Object.freeze({ status: 'VERIFIED' }), auditReference: id });
       transactionStore.updateTransaction({ transactionId: id, patch: { status: receipt.status, receipt } }); return receipt;
     } catch (error) {
-      if (pendingWrite && (pendingWrite.phase === 'AWAITING_VERIFICATION' || error?.name === 'AbortError' || /TIMEOUT|TIMEDOUT|ECONNRESET|UND_ERR_SOCKET/.test(error?.code || ''))) {
+      if (pendingWrite && (pendingWrite.phase === 'AWAITING_VERIFICATION' || error?.writeNotApplied !== true)) {
         const status = 'INTERRUPTED_REQUIRES_REVIEW';
         const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status, operationResults, finalVerification: failure('WRITE_OUTCOME_UNCONFIRMED'), auditReference: id });
         transactionStore.updateTransaction({ transactionId: id, patch: { status, pendingWrite, receipt } });
         return receipt;
       }
       const failureCode = error.code || GovernanceExecutionFailure.DISCORD_WRITE_FAILED; operationResults.push(Object.freeze({ operationId: error.operation?.operationId || null, state: GovernanceOperationState.FAILED, failure: failure(failureCode, error.message), finishedAt: now() }));
-      transactionStore.updateTransaction({ transactionId: id, patch: { status: GovernanceTransactionState.ROLLING_BACK } });
+      transactionStore.updateTransaction({ transactionId: id, patch: { status: GovernanceTransactionState.ROLLING_BACK, pendingWrite: null } });
       const rollbackResults = await rollback(mutationGateway, guildId, completed, createdIds); const irreversible = completed.filter((item) => isIrreversible(item.operation)).map((item) => item.operation.operationId);
       const rollbackFailed = rollbackResults.some((item) => item.state === GovernanceOperationState.ROLLBACK_FAILED);
       const status = irreversible.length || rollbackFailed ? GovernanceTransactionState.PARTIAL_ROLLBACK : GovernanceTransactionState.ROLLED_BACK;

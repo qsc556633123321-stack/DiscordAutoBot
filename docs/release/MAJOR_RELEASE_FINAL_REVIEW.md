@@ -57,6 +57,15 @@ claim about the current production Guild.
 
 ## Known limitations and rollout condition
 
+The V1 release command now exits nonzero for five unresolved acceptance
+holds even when its regression suites pass. The child-process storage test
+exits without cleanup at four simulated journal phases and verifies that
+the replacement cannot acquire the lock and that the incomplete journal
+survives. It does not prove live stale-lock takeover, a host power-loss
+durability guarantee, or a full executor crash matrix. Recovery refuses to
+rewrite transactions when execution still holds the lock. An unclassified
+failure after dispatch is held for review, not reported as rolled back.
+
 - npm's compatible lockfile refresh clears the previous critical and high
   findings. The remaining full-tree advisory, GHSA-g3hv-75wg-m249, concerns
   CPU/memory denial of service when minimatch processes pathological glob

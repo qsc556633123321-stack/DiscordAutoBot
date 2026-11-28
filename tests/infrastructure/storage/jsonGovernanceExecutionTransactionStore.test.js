@@ -8,10 +8,13 @@ assert.equal(store.acquireLock({ guildId: 'one', planFingerprint: 'plan-a', owne
 assert.equal(store.acquireLock({ guildId: 'one', planFingerprint: 'plan-b', ownerToken: 'owner-b' }), false);
 store.createTransaction({ transaction: { transactionId: 'tx-a', guildId: 'one', planFingerprint: 'plan-a', status: 'EXECUTING' } });
 assert.equal(store.findActiveTransaction({ guildId: 'one' }).transactionId, 'tx-a');
-assert.equal(store.recoverInterrupted({ guildId: 'one' }), 1);
-assert.equal(store.listTransactions({ guildId: 'one' })[0].status, 'INTERRUPTED_REQUIRES_REVIEW');
+assert.equal(store.recoverInterrupted({ guildId: 'one' }), 0);
+assert.equal(store.listTransactions({ guildId: 'one' })[0].status, 'EXECUTING');
 assert.equal(store.releaseLock({ guildId: 'one', ownerToken: 'owner-b' }), false);
 assert.equal(store.releaseLock({ guildId: 'one', ownerToken: 'owner-a' }), true);
+assert.equal(store.recoverInterrupted({ guildId: 'one' }), 1);
+assert.equal(store.findActiveTransaction({ guildId: 'one' }).status, 'INTERRUPTED_REQUIRES_REVIEW');
+assert.equal(store.recoverInterrupted({ guildId: 'one' }), 0);
 store.createTransaction({ transaction: { transactionId: 'tx-b', guildId: 'one', planFingerprint: 'plan-b', status: 'SUCCEEDED' } });
 assert.equal(store.findSucceededPlan({ guildId: 'one', planFingerprint: 'plan-b' }).transactionId, 'tx-b');
 assert.equal(store.findSucceededPlan({ guildId: 'two', planFingerprint: 'plan-b' }), null);
