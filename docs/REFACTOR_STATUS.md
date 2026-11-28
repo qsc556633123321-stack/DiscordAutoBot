@@ -694,6 +694,9 @@ Targeted security review found cached Guild ownership at the command boundary;
 execution resolver now force-refreshes it. Unknown Discord replies never
 trigger blind rollback. Expanding visibility during compensation and deleting
 created resources without positive unused proof remain manual review cases.
+Shared execution now denies revoked or unavailable administrator authority
+inside the lock, before creating a transaction. This is covered by a
+composition regression; it does not register a public execution route.
 
 2026-11-29: Parallel work resumed from 25e7e86. B3 isolated restore and
 contention tests pass (7/7); operational entry is manage-governance-backup.js.

@@ -17,12 +17,15 @@ function createServerGovernanceExecutionSafetyFeature({ resolveGuild, classifyRe
       const request = { guildId, actorId, confirmation, deleteConfirmation, freshDesiredState: desiredState };
       if (!configuration.executionEnabled) return executeApprovedPlan.execute(request);
       const authorize = async () => {
-        const guild = await resolveGuild?.(guildId);
-        if (!guild || guild.id !== guildId || !actorId) throw new Error('Governance administrator authorization required');
-        const member = await guild.members.fetch({ user: actorId, force: true });
-        if (member.id !== actorId || (guild.ownerId !== actorId && !member.permissions?.has('Administrator'))) {
-          throw new Error('Governance administrator authorization required');
+        try {
+          const guild = await resolveGuild?.(guildId);
+          if (!guild || guild.id !== guildId || !actorId) throw new Error('Guild or actor unavailable');
+          const member = await guild.members.fetch({ user: actorId, force: true, cache: false });
+          if (member.id === actorId && (guild.ownerId === actorId || member.permissions?.has('Administrator'))) return;
+        } catch {
+          // Unavailable or unverified live authority is denied rather than cached.
         }
+        throw Object.assign(new Error('Governance administrator authorization required'), { code: 'GOVERNANCE_AUTHORIZATION_REQUIRED' });
       };
       await authorize();
       return executeApprovedPlan.execute({

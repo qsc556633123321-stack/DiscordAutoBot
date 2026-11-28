@@ -118,7 +118,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
       verification = verifyApprovedGovernancePlan({ plan, freshInventory, freshRolesByKey, currentDesiredState: freshDesiredState, currentDecisions: freshDecisions });
     } catch (error) {
       transactionStore.releaseLock({ guildId, ownerToken });
-      return abort(GovernanceExecutionFailure.PLAN_STALE);
+      return abort(error?.code === 'GOVERNANCE_AUTHORIZATION_REQUIRED' ? error.code : GovernanceExecutionFailure.PLAN_STALE);
     }
     if (verification.status !== 'VALID') { transactionStore.releaseLock({ guildId, ownerToken }); return abort(verification.blockers[0]); }
     const id = transactionId(plan); const transaction = { transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, ownerToken, status: GovernanceTransactionState.LOCKED, startedAt, operations: [] };
