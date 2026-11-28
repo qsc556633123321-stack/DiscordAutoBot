@@ -680,6 +680,12 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-29: Parallel work resumed from 25e7e86. B3 isolated restore and
+contention tests pass (7/7); operational entry is manage-governance-backup.js.
+Production repair requires stopped writers and a byte-identical live journal;
+it does not overwrite SQLite files or restore a missing live journal.
+Independent review and release acceptance remain pending.
+
 B2: Real executor tests now exercise a stateful Discord fake through its
 adapter: known failure triggers compensation, while drift before dispatch,
 after write and before compensation preserves external edits and stops.
