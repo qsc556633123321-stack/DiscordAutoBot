@@ -1,5 +1,6 @@
 const { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
 const { createServerGovernanceReviewFeature } = require('../../composition/serverGovernanceReviewFeature');
+const { getServerGovernanceConfiguration } = require('../../core/serverGovernanceConfiguration');
 const { hasPermission } = require('../../modules/interactions/permissionGuard');
 const { renderReviewEntries, renderReviewItem, renderReviewSummary } = require('../community/serverGovernanceReviewDecisionRenderer');
 
@@ -18,7 +19,7 @@ const data = new SlashCommandBuilder().setName('server-governance-review').setDe
   .addIntegerOption((option) => option.setName('page').setDescription('Page').setMinValue(1))
   .addStringOption((option) => option.setName('confirmation').setDescription('Exact bulk confirmation'));
 
-function createServerGovernanceReviewCommand({ createFeature = createServerGovernanceReviewFeature } = {}) {
+function createServerGovernanceReviewCommand({ createFeature = createServerGovernanceReviewFeature, governanceEnabled = () => getServerGovernanceConfiguration().governanceEnabled } = {}) {
   return { data, async execute(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (!interaction.guild) return interaction.editReply('這個指令只能在伺服器內使用。');
@@ -26,7 +27,10 @@ function createServerGovernanceReviewCommand({ createFeature = createServerGover
     const canAdminister = interaction.guild.ownerId === interaction.user.id || hasPermission(interaction, PermissionFlagsBits.Administrator);
     const canView = canAdminister || hasPermission(interaction, PermissionFlagsBits.ManageGuild);
     if (!canView) return interaction.editReply('你需要 Manage Guild、Administrator 或伺服器擁有者權限才能查看治理審查。');
-    if (['decide', 'reset', 'bulk-ignore-unknown'].includes(action) && !canAdminister) return interaction.editReply('你需要伺服器擁有者或 Administrator 權限才能變更治理審查決策。');
+    if (['decide', 'reset', 'bulk-ignore-unknown'].includes(action)) {
+      if (!canAdminister) return interaction.editReply('你需要伺服器擁有者或 Administrator 權限才能變更治理審查決策。');
+      if (!governanceEnabled()) return interaction.editReply('Governance writes are disabled.');
+    }
     const feature = createFeature({ resolveGuild: async (guildId) => guildId === interaction.guild.id ? interaction.guild : null });
     const input = { guildId: interaction.guild.id, actorId: interaction.user.id, resourceId: interaction.options.getString('resource-id'), decision: interaction.options.getString('decision'), canonicalTargetKey: interaction.options.getString('canonical-target'), confirmation: interaction.options.getString('confirmation') };
     let result;

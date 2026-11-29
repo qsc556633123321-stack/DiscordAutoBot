@@ -9,6 +9,7 @@ module.exports = {
   name: Events.ClientReady,
   async execute(client) {
     console.log(`Discord Server Architect Bot ready: ${client.user.tag}`);
+    if (process.env.KURO_OBSERVATION_ONLY === 'true' || process.env.KURO_STARTUP_RECOVERY_ENABLED !== 'true') return;
     try {
       await repairCreateEntryRegistryForClient(client);
       await cleanupMissingTempVoices(client);

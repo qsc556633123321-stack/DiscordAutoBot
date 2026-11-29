@@ -31,6 +31,14 @@ const client = new Client({
 
 client.commands = new Collection(getCommandRegistry());
 
+let initiallyReady = false;
+client.once(Events.ClientReady, () => { initiallyReady = true; });
+
+function dispatchEvent(event, args) {
+  if (event.name === Events.ClientReady || event.name === Events.Error ||
+      (initiallyReady && process.env.KURO_OBSERVATION_ONLY !== 'true')) return event.execute(...args);
+}
+
 const eventsPath = path.join(__dirname, 'events');
 if (fs.existsSync(eventsPath)) {
   const eventFiles = fs.readdirSync(eventsPath).filter((file) => file.endsWith('.js'));
@@ -43,7 +51,7 @@ if (fs.existsSync(eventsPath)) {
     }
 
     const register = event.name === Events.ClientReady ? client.once.bind(client) : client.on.bind(client);
-    register(event.name, (...args) => event.execute(...args));
+    register(event.name, (...args) => dispatchEvent(event, args));
   }
 }
 
@@ -51,7 +59,7 @@ const legacyEventsPath = path.join(__dirname, 'legacy', 'events');
 if (fs.existsSync(legacyEventsPath)) {
   for (const file of fs.readdirSync(legacyEventsPath).filter((name) => name.endsWith('.js'))) {
     const event = require(path.join(legacyEventsPath, file));
-    if (event.name && event.execute) client.on(event.name, (...args) => event.execute(...args));
+    if (event.name && event.execute) client.on(event.name, (...args) => dispatchEvent(event, args));
   }
 }
 

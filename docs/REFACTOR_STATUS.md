@@ -669,6 +669,54 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-29: P2 startup safety reviewed by Runtime, Security, Operations and
+QA. The replacement skips recovery by default and has an observation-only
+Gateway launch, which does not dispatch queued or new business events. Discord
+Governance command writes are denied when Governance is off. The locally
+passing major-release gate does not permit a VPS start. Keep the original
+`afaa4da` P1 as historical evidence; stage only the replacement SHA. Gate A is
+NO-GO pending writer/dump exclusion, an authorized maintenance-window backup
+and isolated restore, and a verified rollback recipe. See the
+[final P2 procedure](deployment/KURO_V1_STARTUP_AND_P2_FINAL.md).
+
+2026-11-29: Operator reports P1 PASS for `afaa4da`; no Bot/API started. P2
+procedures and independently hashed operations package prepared; stopping
+writers or making a production backup is not authorized. Offline startup
+tests reproduced Discord writes from the unchanged candidate; P3 remains
+blocked pending a verified safe launch or a separately reviewed new SHA.
+
+2026-11-29: Kuro V1.0 local deployment preparation is ready. Bot-only PM2
+definition, private backup and isolated drill were verified with local
+fixtures. Gate A is still NO-GO; preserve the candidate SHA, fence writers,
+verify maintenance-window backup, and review existing ClientReady startup
+mutations before launch. No VPS or Discord operation was performed.
+
+2026-11-29: Reconciled Gate A follow-up. Confirmed current PM2 fork/script,
+the sampled unset live flag sources, no Governance documents/lock artifacts
+at either known root, and no observed writable Docker overlap. Gate A remains
+NO-GO pending reviewed candidate launch/flags, confirmed writer and supervisor
+controls, and verified backup/rollback evidence. Gate B is independent and
+governance stays off. See the [production review](deployment/KURO_V1_PRODUCTION_DEPLOYMENT_REVIEW.md).
+
+2026-11-29: Reconciled both production evidence attachments. Confirmed the live
+release SHA and symlink targets, 22/22 tracked JSON files present, three
+Governance documents missing at the checked path, and the captured 133-resource
+Guild inventory. Offline governance compilation is BLOCKED with zero operations.
+Deployment approval remains blocked on writer/flag/backup evidence and protected
+resource reconciliation. See the [current production review](deployment/KURO_V1_PRODUCTION_DEPLOYMENT_REVIEW.md).
+
+2026-11-29: Production evidence reconciliation recorded operator-reported live
+SHA `45e0d400` and host/Guild summary, and compared the two Git trees. The full
+terminal transcript and per-resource Guild REST inventory were not available in
+the workspace; live journal/writers and full-Guild diff remain unverified. See
+the [production review](deployment/KURO_V1_PRODUCTION_DEPLOYMENT_REVIEW.md).
+
+2026-11-29: [V1.0 production read-only deployment review](deployment/KURO_V1_PRODUCTION_DEPLOYMENT_REVIEW.md)
+confirmed GitHub main and the candidate SHA matched. No approved access path
+was available to collect live host or Guild evidence. The production review is
+`KURO_AI_V1_DEPLOYMENT_REVIEW_BLOCKED`; the local release outcome is unchanged.
+No production action occurred in this review.
+
 2026-11-29: V1.0 local release acceptance, based on `c7369d8`.
 The saved-plan dry run uses the immutable plan and refuses stale principals,
 tampering, protected targets, and unprovable order projections. Dashboard now
@@ -815,14 +863,13 @@ Expected fields that are absent from the live resource now fail closed. The
 production-shaped execution simulation remains green. This does not complete
 the outstanding persistent-session, public execution-entry, crash-recovery,
 or backup/restore blockers.
-2026-11-27: Kuro AI V1 local hardening checkpoint: Dashboard Discord access is
+2026-11-27 (historical, superseded): Kuro AI V1 local hardening checkpoint: Dashboard Discord access is
 REST-only (no second Gateway client); OAuth state and server-side Guild checks
 have local tests; Governance JSON reads fail closed; and execution has stronger
-confirmation, journal, lock, and rollback-drift guards. V1 remains
-`KURO_AI_V1_BLOCKED`: durable sessions, complete postconditions/recovery, and
-backup/restore evidence still block deployment review. No deployment, Discord,
-Supabase, Vultr, PM2, or credential action
-occurred.
+confirmation, journal, lock, and rollback-drift guards. At that checkpoint,
+durable sessions, complete postconditions/recovery, and backup/restore evidence
+were pending; see the authoritative release review for their local acceptance.
+No deployment, Discord, Supabase, Vultr, PM2, or credential action occurred.
 2026-10-25: KU HUB Production Release Readiness completed from repository
 evidence only. Dashboard write routes are default-denied, production requires
 a non-development session secret, and the first read-only Dashboard rollout is
@@ -849,8 +896,8 @@ relational-schema proposal and test-only data-integrity coverage. Database
 adoption, SQL execution, Discord mutation, and deployment remain out of scope.
 2026-09-24: Historical local fixture evidence: the reviewed production-shaped
 fixture compiled to a 24-operation immutable candidate and reconciled to zero
-remaining governed actions. This historical result is not a V1 deployment-ready
-claim and is superseded by the current `KURO_AI_V1_BLOCKED` status above.
+remaining governed actions. The fixture does not establish live Guild state or
+deployment readiness; see the authoritative release and production review records.
 2026-08-29: Server Governance v1.5 adds local-only immutable-plan transaction
 safety and rollback orchestration with fake execution tests. Public execution,
 production Discord mutation, Vultr action, and deployment remain disabled.

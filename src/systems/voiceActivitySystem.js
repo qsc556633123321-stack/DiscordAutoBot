@@ -52,6 +52,7 @@ function writeVoiceActivityNow() {
 
 function markDirty() {
   dirty = true;
+  startVoiceActivityPersistence();
 }
 
 function getGuildData(guildId) {
@@ -295,12 +296,10 @@ async function generateVoiceMoodText(kind, context = {}) {
   }
 }
 
-function initVoiceActivitySystem(client) {
-  readVoiceActivity();
-  if (!flushTimer) {
-    flushTimer = setInterval(writeVoiceActivityNow, FLUSH_INTERVAL_MS);
-    flushTimer.unref?.();
-  }
+function startVoiceActivityPersistence() {
+  if (flushTimer) return;
+  flushTimer = setInterval(writeVoiceActivityNow, FLUSH_INTERVAL_MS);
+  flushTimer.unref?.();
 
   const save = () => writeVoiceActivityNow();
   process.once('beforeExit', save);
@@ -312,7 +311,11 @@ function initVoiceActivitySystem(client) {
     save();
     process.exit(0);
   });
+}
 
+function initVoiceActivitySystem(client) {
+  readVoiceActivity();
+  startVoiceActivityPersistence();
   for (const guild of client.guilds.cache.values()) {
     for (const channel of guild.channels.cache.values()) {
       if (channel.type === ChannelType.GuildVoice) refreshChannelSessions(channel);

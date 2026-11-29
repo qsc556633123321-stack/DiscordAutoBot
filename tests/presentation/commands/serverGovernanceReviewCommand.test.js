@@ -19,5 +19,11 @@ command.execute(moderator).then(async () => {
   await command.execute(owner);
   assert.equal(String(owner.replies[0]).includes('SERVER GOVERNANCE REVIEW DECISIONS'), true);
   assert.equal(command.data.name, 'server-governance-review');
+  const disabled = createServerGovernanceReviewCommand({ governanceEnabled: () => false, createFeature: () => assert.fail('disabled review command constructed a writer') });
+  for (const action of ['decide', 'reset', 'bulk-ignore-unknown']) {
+    const input = interaction({ action });
+    await disabled.execute(input);
+    assert.match(input.replies[0], /writes are disabled/);
+  }
   console.log('Server governance review command tests passed.');
 });
