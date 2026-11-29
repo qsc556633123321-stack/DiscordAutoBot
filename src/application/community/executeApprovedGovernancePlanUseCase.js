@@ -1,9 +1,9 @@
 const crypto = require('node:crypto');
 const { isProtectedResource } = require('../../domain/community/channelGovernance');
-const { ApprovedOperationType, ApprovedPlanStatus, isApprovedPlanFingerprintValid, verifyApprovedGovernancePlan } = require('../../domain/community/serverGovernanceApprovedPlan');
+const { ApprovedOperationType, ApprovedPlanStatus, inventoryFingerprint, isApprovedPlanFingerprintValid, verifyApprovedGovernancePlan } = require('../../domain/community/serverGovernanceApprovedPlan');
 const { GovernanceExecutionFailure, GovernanceOperationState, GovernanceTransactionState, createExecutionReceipt, orderOperations, requiredConfirmation, requiredDeleteConfirmation } = require('../../domain/community/governanceExecutionTransaction');
 const { assertGovernanceExecutionTransactionStore } = require('./ports/GovernanceExecutionTransactionStore');
-const { assertGovernancePlanExecutionGateway } = require('./ports/GovernancePlanExecutionGateway');
+const { assertGovernancePlanExecutionGateway, supportsChannelOrdering } = require('./ports/GovernancePlanExecutionGateway');
 
 function now() { return new Date().toISOString(); }
 function failure(code, detail = null) { return Object.freeze({ code, detail }); }
@@ -12,7 +12,7 @@ function same(value, expected) { return JSON.stringify(stable(value)) === JSON.s
 function matches(current, expected, requiredId = null) {
   if (!expected || !current) return !expected && Boolean(current);
   if (requiredId !== null && current.id !== requiredId) return false;
-  for (const key of ['id', 'type', 'name', 'parentId', 'parentCanonicalKey', 'canonicalKey', 'permissionSummary', 'permissionsSynced']) {
+  for (const key of ['id', 'type', 'name', 'parentId', 'parentCanonicalKey', 'canonicalKey', 'permissionSummary', 'permissionsSynced', 'owner', 'lifecycle', 'purpose']) {
     if (!Object.prototype.hasOwnProperty.call(expected, key)) continue;
     if (!Object.prototype.hasOwnProperty.call(current, key) || !same(current[key], expected[key])) return false;
   }
@@ -28,14 +28,19 @@ async function invoke(gateway, operation, guildId, createdIds, verifiedTarget) {
   if (operation.type === ApprovedOperationType.MOVE_RESOURCE) return gateway.moveResource({ guildId, resourceId, operation, verifiedTarget, parentResourceId: createdIds.get(operation.expectedSnapshot?.parentCanonicalKey) || null });
   if (operation.type === ApprovedOperationType.RENAME_RESOURCE) return gateway.renameResource({ guildId, resourceId, operation });
   if (operation.type === ApprovedOperationType.UPDATE_PERMISSIONS) return gateway.updatePermissions({ guildId, resourceId, operation, verifiedTarget });
-  if (operation.type === ApprovedOperationType.DELETE_CHANNEL) return gateway.deleteChannel({ guildId, resourceId, operation });
-  return gateway.deleteCategory({ guildId, resourceId, operation });
+  if (operation.type === ApprovedOperationType.DELETE_CHANNEL) return gateway.deleteChannel({ guildId, resourceId, operation, verifiedBefore: verifiedTarget });
+  if (operation.type === ApprovedOperationType.DELETE_CATEGORY) return gateway.deleteCategory({ guildId, resourceId, operation, verifiedBefore: verifiedTarget });
+  throw Object.assign(new Error('Unsupported governance operation'), { writeNotApplied: true });
 }
 async function rollback(gateway, guildId, completed, checkpoint) {
   const results = [];
   for (const item of [...completed].reverse()) {
     const { operation, resourceId, before, after } = item;
     if (isIrreversible(operation)) continue;
+    if (operation.type === ApprovedOperationType.REORDER_CHANNELS) {
+      results.push(Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.ROLLBACK_FAILED, failure: failure('ORDERING_REQUIRES_MANUAL_REVIEW') }));
+      break;
+    }
     const created = [ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(operation.type);
     const markDispatch = async () => {
       checkpoint({ operationId: operation.operationId, resourceId, before: after, expected: before, phase: 'ROLLBACK_DISPATCHED' });
@@ -73,7 +78,7 @@ async function rollback(gateway, guildId, completed, checkpoint) {
 }
 function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutationGateway, executionEnabled = false } = {}) {
   assertGovernanceExecutionTransactionStore(transactionStore); assertGovernancePlanExecutionGateway(mutationGateway);
-  return Object.freeze({ async execute({ guildId, actorId, planRecord, confirmation, deleteConfirmation, freshDesiredState, freshDecisions, readApprovalContext }) {
+  return Object.freeze({ async execute({ guildId, actorId, planRecord, confirmation, deleteConfirmation, freshDesiredState, freshDecisions, readApprovalContext, validateApprovedPlan }) {
     const plan = planRecord?.plan; const startedAt = now();
     const abort = (code) => createExecutionReceipt({ transactionId: null, guildId, planFingerprint: plan?.planFingerprint || null, actorId, startedAt, finishedAt: now(), status: GovernanceTransactionState.ABORTED, finalVerification: failure(code) });
     if (!executionEnabled) return abort(GovernanceExecutionFailure.FEATURE_DISABLED);
@@ -88,9 +93,10 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
     if (transactionStore.findActiveTransaction({ guildId })) return abort(GovernanceExecutionFailure.EXECUTION_LOCKED);
     let ordered;
     try { ordered = orderOperations(plan.operations); } catch (error) { return abort(GovernanceExecutionFailure.DEPENDENCY_FAILURE); }
+    if (ordered.some(operation => operation.type === ApprovedOperationType.REORDER_CHANNELS) && !supportsChannelOrdering(mutationGateway)) return abort('ORDERING_UNAVAILABLE');
     const ownerToken = crypto.randomUUID();
     if (!transactionStore.acquireLock({ guildId, planFingerprint: plan.planFingerprint, ownerToken })) return abort(GovernanceExecutionFailure.EXECUTION_LOCKED);
-    let verification;
+    let verification, approvedInventory;
     try {
       if (transactionStore.findReviewedPlan?.({ guildId, planFingerprint: plan.planFingerprint })) {
         transactionStore.releaseLock({ guildId, ownerToken });
@@ -104,7 +110,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         transactionStore.releaseLock({ guildId, ownerToken });
         return abort(GovernanceExecutionFailure.EXECUTION_LOCKED);
       }
-      const freshInventory = await mutationGateway.readInventory({ guildId });
+      const freshInventory = approvedInventory = await mutationGateway.readInventory({ guildId });
       if (readApprovalContext) {
         const latest = await readApprovalContext();
         if (latest.planRecord?.storageStatus !== 'ACTIVE' || latest.planRecord.plan?.planFingerprint !== plan.planFingerprint ||
@@ -116,6 +122,16 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
       }
       const freshRolesByKey = await mutationGateway.readRolesByKey?.({ guildId });
       verification = verifyApprovedGovernancePlan({ plan, freshInventory, freshRolesByKey, currentDesiredState: freshDesiredState, currentDecisions: freshDecisions });
+      if (verification.status === 'VALID' && validateApprovedPlan) {
+        verification = await validateApprovedPlan({ guildId, planRecord, freshInventory, freshRolesByKey, currentDesiredState: freshDesiredState, currentDecisions: freshDecisions });
+      }
+      if (verification.status === 'VALID' && readApprovalContext) {
+        const latest = await readApprovalContext();
+        verification = latest.planRecord?.storageStatus === 'ACTIVE' && latest.planRecord.plan?.planFingerprint === plan.planFingerprint &&
+          isApprovedPlanFingerprintValid(latest.planRecord.plan)
+          ? verifyApprovedGovernancePlan({ plan, freshInventory, freshRolesByKey, currentDesiredState: freshDesiredState, currentDecisions: latest.decisions })
+          : { status: 'BLOCKED', blockers: [GovernanceExecutionFailure.PLAN_SUPERSEDED] };
+      }
     } catch (error) {
       transactionStore.releaseLock({ guildId, ownerToken });
       return abort(error?.code === 'GOVERNANCE_AUTHORIZATION_REQUIRED' ? error.code : GovernanceExecutionFailure.PLAN_STALE);
@@ -134,6 +150,38 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
     try {
       transactionStore.updateTransaction({ transactionId: id, patch: { status: GovernanceTransactionState.EXECUTING } });
       for (const operation of ordered) {
+        if (operation.type === ApprovedOperationType.REORDER_CHANNELS) {
+          const startedAt = now();
+          let ordering;
+          try {
+            ordering = await mutationGateway.prepareChannelOrdering({ guildId, operation, createdIds });
+          } catch (error) {
+            throw Object.assign(new Error('Ordering prerequisites unavailable', { cause: error }), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, requiresReview: true, operation, observed: error?.observed });
+          }
+          const expectedInventory = new Map(approvedInventory.map(row => [row.id, row]));
+          for (const { resourceId, after } of completed) {
+            expectedInventory.set(resourceId, after);
+          }
+          if (inventoryFingerprint(ordering.before) !== inventoryFingerprint([...expectedInventory.values()].filter(Boolean))) {
+            throw Object.assign(new Error('Ordering inventory changed since approval'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, requiresReview: true, operation, observed: ordering.before });
+          }
+          const intent = { operationId: operation.operationId, type: operation.type, ordering, phase: 'DISPATCHED' };
+          transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: intent, operations: [...operationResults, { operationId: operation.operationId, state: GovernanceOperationState.RUNNING, startedAt }] } });
+          pendingWrite = intent;
+          // The gateway re-reads the complete inventory before submitting the batch.
+          await mutationGateway.applyChannelOrdering({ guildId, ordering });
+          pendingWrite = { ...intent, phase: 'AWAITING_VERIFICATION' };
+          transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite } });
+          const verification = await mutationGateway.verifyChannelOrdering({ guildId, ordering });
+          if (verification?.matches !== true) {
+            throw Object.assign(new Error('Ordering postcondition failed'), { operation, code: GovernanceExecutionFailure.POSTCONDITION_FAILED, requiresReview: true, observed: verification?.observed });
+          }
+          operationResults.push(Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.SUCCEEDED, startedAt, finishedAt: now() }));
+          if (ordering.positions.length) completed.push({ operation });
+          transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: null, operations: [...operationResults], ...(ordering.positions.length ? { orderingEvidence: intent } : {}) } });
+          pendingWrite = null;
+          continue;
+        }
         if (isIrreversible(operation) && !irreversibleEntered) { irreversibleEntered = true; transactionStore.recordAudit({ guildId, transactionId: id, planFingerprint: plan.planFingerprint, actorId, event: 'IRREVERSIBLE_PHASE_ENTERED', timestamp: now() }); }
         const resourceId = operation.resourceId || createdIds.get(operation.canonicalTargetKey) || null;
         const before = resourceId ? await mutationGateway.readResourceState({ guildId, resourceId }) : null;
@@ -165,7 +213,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
             throw Object.assign(new Error('Resolved write prerequisites changed'), { code: GovernanceExecutionFailure.RESOURCE_PRECONDITION_FAILED, requiresReview: true, writeNotApplied: true, observed: refreshed });
           }
         }
-        const result = await invoke(mutationGateway, operation, guildId, createdIds, mutationGateway.resolveExpectedState ? expected : undefined);
+        const result = await invoke(mutationGateway, operation, guildId, createdIds, isIrreversible(operation) ? before : mutationGateway.resolveExpectedState ? expected : undefined);
         const resultingResourceId = result?.resourceId || resourceId;
         pendingWrite = { ...intent, resourceId: resultingResourceId, phase: 'AWAITING_VERIFICATION' };
         transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite } });
@@ -174,7 +222,11 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
         if (isIrreversible(operation) && after !== null) throw Object.assign(new Error('delete postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation });
         if (!isIrreversible(operation) && !postMatches({ expectedSnapshot: expected }, after, resultingResourceId)) throw Object.assign(new Error('postcondition'), { code: GovernanceExecutionFailure.POSTCONDITION_FAILED, operation, observed: after });
         expectedStates.set(resultingResourceId, after || expectedBefore);
-        const operationResult = Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.SUCCEEDED, startedAt: now(), finishedAt: now(), resultingResourceId }); operationResults.push(operationResult); completed.push({ operation, resourceId: resultingResourceId, before, after }); transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: null, operations: [...operationResults] } });
+        const operationResult = Object.freeze({ operationId: operation.operationId, state: GovernanceOperationState.SUCCEEDED, startedAt: now(), finishedAt: now(), resultingResourceId });
+        operationResults.push(operationResult);
+        completed.push({ operation, resourceId: resultingResourceId, before, after });
+        transactionStore.updateTransaction({ transactionId: id, patch: { pendingWrite: null, operations: [...operationResults],
+          ...(isIrreversible(operation) ? { irreversibleOperationsCompleted: completed.filter(item => isIrreversible(item.operation)).map(item => item.operation.operationId) } : {}) } });
         pendingWrite = null;
       }
       const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status: GovernanceTransactionState.SUCCEEDED, operationResults, irreversibleOperationsCompleted: completed.filter((item) => isIrreversible(item.operation)).map((item) => item.operation.operationId), finalVerification: Object.freeze({ status: 'VERIFIED' }), auditReference: id });
@@ -182,7 +234,7 @@ function createExecuteApprovedGovernancePlanUseCase({ transactionStore, mutation
     } catch (error) {
       if (error?.requiresReview || (pendingWrite && (pendingWrite.phase === 'AWAITING_VERIFICATION' || error?.writeNotApplied !== true))) {
         const status = 'INTERRUPTED_REQUIRES_REVIEW';
-        const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status, operationResults, finalVerification: failure(error.requiresReview ? error.code : 'WRITE_OUTCOME_UNCONFIRMED'), auditReference: id });
+        const receipt = createExecutionReceipt({ transactionId: id, guildId, planFingerprint: plan.planFingerprint, actorId, startedAt, finishedAt: now(), status, operationResults, irreversibleOperationsCompleted: completed.filter(item => isIrreversible(item.operation)).map(item => item.operation.operationId), finalVerification: failure(error.requiresReview ? error.code : 'WRITE_OUTCOME_UNCONFIRMED'), auditReference: id });
         transactionStore.updateTransaction({ transactionId: id, patch: { status, pendingWrite, reviewEvidence: { observed: error.observed ?? null, operationId: error.operation?.operationId ?? pendingWrite?.operationId ?? null }, receipt } });
         return receipt;
       }

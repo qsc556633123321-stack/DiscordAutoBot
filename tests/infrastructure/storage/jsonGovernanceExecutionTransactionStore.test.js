@@ -1,4 +1,9 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { test } = require('node:test');
 const { createJsonGovernanceExecutionTransactionStore } = require('../../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore');
 let root = {};
 const locks = new Map();
@@ -22,3 +27,46 @@ store.recordAudit({ guildId: 'one', event: 'TEST', timestamp: 'now' });
 assert.equal(store.listAudit({ guildId: 'one' }).length, 2);
 assert.equal(store.listAudit({ guildId: 'one' }).some((event) => event.event === 'INTERRUPTED_REQUIRES_REVIEW'), true);
 console.log('JSON governance execution transaction store tests passed.');
+
+test('approval input writers and executors exclude each other across processes without journaling approval writes', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-approval-lock-'));
+  const filePath = path.join(directory, 'journal.json');
+  const transactionStore = createJsonGovernanceExecutionTransactionStore({ filePath });
+  const writer = { guildId: 'approval-guild' };
+  const executor = { guildId: 'execution-guild', ownerToken: 'executor', planFingerprint: 'plan' };
+  const runContender = (mode) => execFileSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const [modulePath, filePath, mode] = process.argv.slice(1);
+    const store = require(modulePath).createJsonGovernanceExecutionTransactionStore({ filePath });
+    async function run() {
+      if (mode === 'writer') {
+        await assert.rejects(store.withApprovalInputWriteLock({ guildId: 'approval-guild' },
+          () => assert.fail('contending writer ran')), { code: 'EXECUTION_LOCKED' });
+      } else {
+        assert.equal(store.acquireLock({ guildId: 'execution-guild', ownerToken: 'child', planFingerprint: 'plan' }), false);
+      }
+    }
+    run().catch(error => { console.error(error); process.exitCode = 1; });
+  `, require.resolve('../../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore'), filePath, mode], { timeout: 5000 });
+
+  try {
+    assert.equal(transactionStore.acquireLock(executor), true);
+    try { runContender('writer'); }
+    finally { assert.equal(transactionStore.releaseLock(executor), true); }
+    const journal = fs.readFileSync(filePath, 'utf8');
+
+    assert.equal(await transactionStore.withApprovalInputWriteLock(writer, async () => {
+      await Promise.resolve();
+      runContender('executor');
+      runContender('writer');
+      return 'saved';
+    }), 'saved');
+    const failure = new Error('approval write failed');
+    await assert.rejects(transactionStore.withApprovalInputWriteLock(writer, () => { throw failure; }), error => error === failure);
+    assert.equal(fs.readFileSync(filePath, 'utf8'), journal);
+    assert.equal(transactionStore.acquireLock(executor), true);
+    assert.equal(transactionStore.releaseLock(executor), true);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

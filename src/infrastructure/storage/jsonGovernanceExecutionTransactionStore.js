@@ -43,6 +43,15 @@ function createJsonGovernanceExecutionTransactionStore({ filePath = GOVERNANCE_E
   const reviewRequired = item => ['INTERRUPTED_REQUIRES_REVIEW', 'PARTIAL_ROLLBACK'].includes(item.status);
   const evidenceHash = item => createHash('sha256').update(JSON.stringify(item)).digest('hex');
   return Object.freeze({
+    async withApprovalInputWriteLock({ guildId }, write) {
+      const owner = { guildId, ownerToken: randomUUID() };
+      if (!lockCoordinator.acquire(owner)) {
+        throw Object.assign(new Error('Governance execution lock unavailable'), { code: 'EXECUTION_LOCKED' });
+      }
+      // Approval writers share execution's process lock without writing journal ownership.
+      try { return await write(); }
+      finally { lockCoordinator.release(owner); }
+    },
     acquireLock({ guildId, planFingerprint, ownerToken }) { if (!lockCoordinator.acquire({ guildId, ownerToken })) return false; let acquired = false; try { update((root) => { const guild = root.guilds[guildId] || { transactions: [], audit: [], lock: null }; if (!guild.lock) { root.guilds[guildId] = { ...guild, lock: { protocol: "sqlite-v1", planFingerprint, ownerToken, acquiredAt: new Date().toISOString() } }; acquired = true; } return root; }); } catch (error) { lockCoordinator.release({ guildId, ownerToken }); throw error; } if (!acquired) lockCoordinator.release({ guildId, ownerToken }); return acquired; },
     releaseLock({ guildId, ownerToken }) {
       const owner = { guildId, ownerToken };

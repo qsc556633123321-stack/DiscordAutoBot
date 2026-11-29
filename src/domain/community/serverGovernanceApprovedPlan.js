@@ -1,8 +1,9 @@
 const { fingerprint, resourceFingerprint } = require('./serverGovernanceExecutionPolicy');
+const { validChannelOrdering } = require('./serverGovernanceOrdering');
 
-const APPROVED_PLAN_SCHEMA_VERSION = 3;
+const APPROVED_PLAN_SCHEMA_VERSION = 4;
 const ApprovedPlanStatus = Object.freeze({ BLOCKED: 'BLOCKED', READY_FOR_EXECUTION_REVIEW: 'READY_FOR_EXECUTION_REVIEW', NO_CHANGES: 'NO_CHANGES' });
-const ApprovedOperationType = Object.freeze({ CREATE_CATEGORY: 'CREATE_CATEGORY', CREATE_CHANNEL: 'CREATE_CHANNEL', RENAME_RESOURCE: 'RENAME_RESOURCE', MOVE_RESOURCE: 'MOVE_RESOURCE', UPDATE_PERMISSIONS: 'UPDATE_PERMISSIONS', DELETE_CHANNEL: 'DELETE_CHANNEL', DELETE_CATEGORY: 'DELETE_CATEGORY' });
+const ApprovedOperationType = Object.freeze({ CREATE_CATEGORY: 'CREATE_CATEGORY', CREATE_CHANNEL: 'CREATE_CHANNEL', RENAME_RESOURCE: 'RENAME_RESOURCE', MOVE_RESOURCE: 'MOVE_RESOURCE', UPDATE_PERMISSIONS: 'UPDATE_PERMISSIONS', REORDER_CHANNELS: 'REORDER_CHANNELS', DELETE_CHANNEL: 'DELETE_CHANNEL', DELETE_CATEGORY: 'DELETE_CATEGORY' });
 const RollbackClass = Object.freeze({ REVERSIBLE: 'REVERSIBLE', PARTIALLY_REVERSIBLE: 'PARTIALLY_REVERSIBLE', IRREVERSIBLE: 'IRREVERSIBLE' });
 
 function stable(value) {
@@ -10,8 +11,8 @@ function stable(value) {
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])]));
   return value;
 }
-function inventoryFingerprint(inventory = []) { return fingerprint([...inventory].map((resource) => ({ ...resourceFingerprint(resource), position: resource.position ?? null, canonicalKey: resource.canonicalKey || null, owner: resource.owner || 'UNKNOWN', lifecycle: resource.lifecycle || 'unknown', accessProfile: resource.accessProfile || null, accessRoleKey: resource.accessRoleKey || null })).sort((left, right) => String(left.id).localeCompare(String(right.id)))); }
-function desiredStateFingerprint(desiredState = {}) { return fingerprint((desiredState.resources || []).map(stable).sort((left, right) => left.key.localeCompare(right.key))); }
+function inventoryFingerprint(inventory = []) { return fingerprint([...inventory].map((resource) => ({ ...resourceFingerprint(resource), permissionSummary: [...(resource.permissionSummary || [])].map(stable).sort((left, right) => String(left.id).localeCompare(String(right.id)) || JSON.stringify(left).localeCompare(JSON.stringify(right))), position: resource.position ?? null, orderingType: resource.orderingType ?? null, orderProtected: Boolean(resource.orderProtected), purpose: resource.purpose || null, canonicalKey: resource.canonicalKey || null, owner: resource.owner || 'UNKNOWN', lifecycle: resource.lifecycle || 'unknown', accessProfile: resource.accessProfile || null, accessRoleKey: resource.accessRoleKey || null })).sort((left, right) => String(left.id).localeCompare(String(right.id)))); }
+function desiredStateFingerprint(desiredState = {}) { return fingerprint((desiredState.resources || []).map(stable)); }
 function decisionSetFingerprint(decisions = []) { return fingerprint((decisions || []).map((decision) => ({ guildId: decision.guildId, resourceId: decision.resourceId, resourceFingerprint: decision.resourceFingerprint, decision: decision.decision, canonicalTargetKey: decision.canonicalTargetKey || null, schemaVersion: decision.schemaVersion })).sort((left, right) => left.resourceId.localeCompare(right.resourceId))); }
 function bindPermissionPrincipals({ guildId, permission, rolesByKey } = {}) {
   const blockers = [];
@@ -67,16 +68,17 @@ function hasValidPermissionBindings(guildId, permission) {
 }
 function rollbackClass(type) {
   if ([ApprovedOperationType.RENAME_RESOURCE, ApprovedOperationType.MOVE_RESOURCE].includes(type)) return RollbackClass.REVERSIBLE;
-  if (type === ApprovedOperationType.UPDATE_PERMISSIONS || type === ApprovedOperationType.CREATE_CATEGORY || type === ApprovedOperationType.CREATE_CHANNEL) return RollbackClass.PARTIALLY_REVERSIBLE;
+  if (type === ApprovedOperationType.UPDATE_PERMISSIONS || type === ApprovedOperationType.CREATE_CATEGORY || type === ApprovedOperationType.CREATE_CHANNEL || type === ApprovedOperationType.REORDER_CHANNELS) return RollbackClass.PARTIALLY_REVERSIBLE;
   return RollbackClass.IRREVERSIBLE;
 }
-function createApprovedOperation({ operationId, type, resourceId = null, canonicalTargetKey = null, currentSnapshot = null, expectedSnapshot = null, reason, humanDecisionEvidence = null, dependencies = [], permission = null, replacementEvidence = null } = {}) {
+function createApprovedOperation({ operationId, type, resourceId = null, canonicalTargetKey = null, currentSnapshot = null, expectedSnapshot = null, reason, humanDecisionEvidence = null, dependencies = [], permission = null, replacementEvidence = null, ordering = null } = {}) {
   const rollback = rollbackClass(type);
   if (permission?.overwrites?.length === 0 && !Object.hasOwn(permission, 'principalBindings')) permission = Object.freeze({ ...permission, principalBindings: Object.freeze([]) });
-  return Object.freeze({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot: currentSnapshot ? Object.freeze({ ...currentSnapshot }) : null, expectedSnapshot: expectedSnapshot ? Object.freeze({ ...expectedSnapshot }) : null, reason, humanDecisionEvidence, dependencies: Object.freeze([...new Set(dependencies)].sort()), destructive: [ApprovedOperationType.DELETE_CHANNEL, ApprovedOperationType.DELETE_CATEGORY].includes(type), reversible: rollback === RollbackClass.REVERSIBLE, rollbackClass: rollback, rollbackMetadata: Object.freeze({ previousName: currentSnapshot?.name || null, previousParentId: currentSnapshot?.parentId || null, previousPermissions: currentSnapshot?.permissionSummary || [], resourceId, resourceType: currentSnapshot?.type || expectedSnapshot?.type || null }), permission, replacementEvidence });
+  if (ordering) ordering = Object.freeze({ groups: Object.freeze(ordering.groups.map(group => Object.freeze({ ...group, members: Object.freeze(group.members.map(member => Object.freeze({ ...member }))) }))) });
+  return Object.freeze({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot: currentSnapshot ? Object.freeze({ ...currentSnapshot }) : null, expectedSnapshot: expectedSnapshot ? Object.freeze({ ...expectedSnapshot }) : null, reason, humanDecisionEvidence, dependencies: Object.freeze([...new Set(dependencies)].sort()), destructive: [ApprovedOperationType.DELETE_CHANNEL, ApprovedOperationType.DELETE_CATEGORY].includes(type), reversible: rollback === RollbackClass.REVERSIBLE, rollbackClass: rollback, rollbackMetadata: Object.freeze({ previousName: currentSnapshot?.name || null, previousParentId: currentSnapshot?.parentId || null, previousPermissions: currentSnapshot?.permissionSummary || [], resourceId, resourceType: currentSnapshot?.type || expectedSnapshot?.type || null }), permission, replacementEvidence, ...(ordering ? { ordering } : {}) });
 }
-function logicalOperation({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence }) {
-  return { operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence };
+function logicalOperation({ operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence, ordering }) {
+  return { operationId, type, resourceId, canonicalTargetKey, currentSnapshot, expectedSnapshot, reason, humanDecisionEvidence, dependencies, permission, replacementEvidence, ordering };
 }
 function createApprovedGovernancePlan({ guildId, compiledAt, compiledBy, inventoryFingerprint: inventory, desiredStateFingerprint: desired, decisionSetFingerprint: decisions, operations = [], blockedReasons = [] } = {}) {
   // The compiler already supplies a deterministic safety order; preserve it so
@@ -91,6 +93,8 @@ function createApprovedGovernancePlan({ guildId, compiledAt, compiledBy, invento
 function isApprovedPlanFingerprintValid(plan) {
   if (plan?.schemaVersion !== APPROVED_PLAN_SCHEMA_VERSION || !Array.isArray(plan.operations)) return false;
   if (plan.operations.some((operation) => !operation || (operation.permission != null && !hasValidPermissionBindings(plan.guildId, operation.permission)))) return false;
+  const ordering = plan.operations.filter(operation => operation.type === ApprovedOperationType.REORDER_CHANNELS);
+  if (ordering.length > 1 || ordering.some(operation => !validChannelOrdering(operation.ordering) || operation.resourceId !== null || operation.canonicalTargetKey !== null || operation.permission !== null)) return false;
   const operations = plan.operations.map(logicalOperation);
   return plan.planFingerprint === fingerprint({ schemaVersion: plan.schemaVersion, guildId: plan.guildId, inventory: plan.inventoryFingerprint, desired: plan.desiredStateFingerprint, decisions: plan.decisionSetFingerprint, operations });
 }

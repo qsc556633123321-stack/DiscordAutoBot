@@ -3,9 +3,10 @@ const { buildFullGuildGovernancePreview } = require('./createServerGovernancePla
 const { buildPermissionReconciliation } = require('../../domain/community/serverGovernanceExecutionPolicy');
 const { ApprovedOperationType, bindPermissionPrincipals, createApprovedGovernancePlan, createApprovedOperation, decisionSetFingerprint, desiredStateFingerprint, inventoryFingerprint, verifyApprovedGovernancePlan } = require('../../domain/community/serverGovernanceApprovedPlan');
 const { GovernanceReviewApprovalState } = require('../../domain/community/serverGovernanceReviewManifest');
+const { canOrderChannel, compareChannelPositions, isPosition, projectChannelPositions } = require('../../domain/community/serverGovernanceOrdering');
 const { assertGovernanceApprovedPlanStore } = require('./ports/GovernanceApprovedPlanStore');
 
-const order = Object.freeze({ CREATE_CATEGORY: 10, CREATE_CHANNEL: 20, MOVE_RESOURCE: 30, RENAME_RESOURCE: 40, UPDATE_PERMISSIONS: 50, DELETE_CHANNEL: 60, DELETE_CATEGORY: 70 });
+const order = Object.freeze({ CREATE_CATEGORY: 10, CREATE_CHANNEL: 20, MOVE_RESOURCE: 30, RENAME_RESOURCE: 40, UPDATE_PERMISSIONS: 50, REORDER_CHANNELS: 55, DELETE_CHANNEL: 60, DELETE_CATEGORY: 70 });
 function desiredMap(desiredState) { return new Map((desiredState.resources || []).map((resource) => [resource.key, resource])); }
 function snapshot(resource) {
   if (!resource) return null;
@@ -28,6 +29,53 @@ function validateDependencies(operations) {
   for (const id of graph.keys()) visit(id);
   return blockers;
 }
+function compileOrdering({ resources, inventory, actions, drafts, byId, blockers }) {
+  // Positionless offline snapshots predate ordering; live adapters always supply metadata.
+  if (inventory.length && inventory.every(row => row.position == null && !Object.hasOwn(row, 'orderingType'))) return [];
+  const created = new Set(drafts.filter(row => [ApprovedOperationType.CREATE_CATEGORY, ApprovedOperationType.CREATE_CHANNEL].includes(row.type)).map(row => row.target.key));
+  const moved = new Set(drafts.filter(row => row.type === ApprovedOperationType.MOVE_RESOURCE).map(row => row.resourceId));
+  const groupKey = (parentKey, type) => JSON.stringify([parentKey || null, type]);
+  const changingGroups = new Set();
+  for (const draft of drafts) {
+    if (created.has(draft.target?.key) || draft.type === ApprovedOperationType.MOVE_RESOURCE) {
+      changingGroups.add(groupKey(draft.target.parentKey, draft.target.type));
+      if (draft.type === ApprovedOperationType.MOVE_RESOURCE) changingGroups.add(groupKey(draft.current.parentCanonicalKey, draft.current.orderingType ?? draft.current.type));
+    }
+  }
+  const winners = new Map(actions.filter(row => [GovernanceAction.KEEP, GovernanceAction.MOVE, GovernanceAction.RENAME, GovernanceAction.PERMISSION_CHANGE].includes(row.action) && row.targetKey).map(row => [row.targetKey, byId.get(row.resourceId)]));
+  const groups = new Map();
+  for (const target of resources) {
+    if (!canOrderChannel(target) || !['category', 'text', 'voice'].includes(target.type)) continue;
+    const current = winners.get(target.key);
+    if (!created.has(target.key) && (!current || current.canonicalKey !== target.key || current.type !== target.type || !canOrderChannel(current))) continue;
+    const parentKey = target.parentKey || null;
+    const parent = winners.get(parentKey);
+    if (parentKey && !created.has(parentKey) && (parent?.type !== 'category' || parent.canonicalKey !== parentKey)) continue;
+    const key = groupKey(parentKey, target.type);
+    if (!groups.has(key)) groups.set(key, { parentKey, parentId: parent?.id || null, type: target.type, members: [] });
+    groups.get(key).members.push({ key: target.key, id: current?.id || null });
+  }
+  return [...groups.values()].filter(group => {
+    if (group.members.length < 2) return false;
+    // A create or move can change Discord's positions; compile their ordering
+    // against fresh IDs and positions during final reconciliation instead.
+    if (changingGroups.has(groupKey(group.parentKey, group.type)) || group.members.some(({ id }) => !id || moved.has(id))) return false;
+    const selected = group.members.map(({ id }) => byId.get(id));
+    if (selected.some(row => (row.parentId || null) !== group.parentId)) {
+      blockers.push(`ORDER_PARENT_MISMATCH:${group.parentKey || 'root'}:${group.type}`);
+      return false;
+    }
+    if (selected.some(row => !isPosition(row.position))) {
+      blockers.push(`ORDER_POSITION_UNAVAILABLE:${group.parentKey || 'root'}:${group.type}`);
+      return false;
+    }
+    if ([...selected].sort(compareChannelPositions).every((row, index) => row === selected[index])) return false;
+    const siblings = inventory.filter(row => (row.parentId || null) === group.parentId && (Object.hasOwn(row, 'orderingType') ? row.orderingType : row.type) === group.type);
+    try { projectChannelPositions(siblings, selected.map(row => row.id)); }
+    catch { blockers.push(`ORDER_FIXED_SLOTS_UNAVAILABLE:${group.parentKey || 'root'}:${group.type}`); }
+    return true;
+  });
+}
 function compileApprovedGovernancePlan({ guildId, compiledBy, inventory = [], rolesByKey, desiredState = { resources: [] }, decisions = [], compiledAt = new Date().toISOString() } = {}) {
   const preview = buildFullGuildGovernancePreview({ inventory, desiredState, decisions });
   const manifest = preview.reviewManifest;
@@ -35,14 +83,6 @@ function compileApprovedGovernancePlan({ guildId, compiledBy, inventory = [], ro
   const desired = desiredMap(desiredState);
   const entries = new Map(manifest.entries.map((entry) => [entry.resourceId, entry]));
   const blockers = [...(preview.plan.actions || []).filter((action) => action.action === GovernanceAction.CONFLICT).map((action) => `AMBIGUOUS_CANONICAL_IDENTITY:${action.targetKey}`)];
-  const positions = new Map();
-  for (const target of desiredState.resources || []) {
-    const current = inventory.find(item => item.canonicalKey === target.key && item.parentCanonicalKey === target.parentKey && !isProtectedResource(item));
-    if (!Number.isFinite(current?.position)) continue;
-    const group = target.parentKey + ':' + target.type;
-    if (positions.has(group) && current.position < positions.get(group)) blockers.push('ORDER_REVIEW_REQUIRED:' + target.key);
-    positions.set(group, current.position);
-  }
   for (const entry of manifest.entries) if ([GovernanceReviewApprovalState.UNDECIDED, 'STALE', 'ORPHANED_DECISION', 'CONFLICT'].includes(entry.decisionState)) blockers.push(`REVIEW_${entry.decisionState}:${entry.resourceId}`);
   for (const decision of decisions || []) if (decision.decision === GovernanceReviewApprovalState.DELETE && isProtectedResource(byId.get(decision.resourceId))) blockers.push(`PROTECTED_DESTRUCTIVE_TARGET:${decision.resourceId}`);
   const adoptedTargets = new Set(manifest.entries.filter((entry) => entry.decisionState === GovernanceReviewApprovalState.ADOPT_CANONICAL).map((entry) => entry.canonicalTargetKey));
@@ -101,6 +141,11 @@ function compileApprovedGovernancePlan({ guildId, compiledBy, inventory = [], ro
     }
     return createApprovedOperation({ operationId: id, type: draft.type, resourceId: draft.resourceId, canonicalTargetKey: draft.canonicalTargetKey || draft.target?.key || null, currentSnapshot: snapshot(draft.current), expectedSnapshot: snapshot(draft.target), reason: draft.reason, humanDecisionEvidence: draft.humanDecisionEvidence ? { resourceId: draft.humanDecisionEvidence.resourceId, decision: draft.humanDecisionEvidence.decisionState, canonicalTargetKey: draft.humanDecisionEvidence.canonicalTargetKey } : null, dependencies, permission, replacementEvidence: draft.replacementEvidence });
   });
+  const groups = compileOrdering({ resources: desiredState.resources || [], inventory, actions: preview.plan.actions, drafts, byId, blockers });
+  if (groups.length) operations.push(createApprovedOperation({
+    operationId: 'REORDER_CHANNELS:bounded', type: ApprovedOperationType.REORDER_CHANNELS, reason: 'canonical_sibling_order', ordering: { groups },
+    dependencies: operations.filter(operation => order[operation.type] < order.REORDER_CHANNELS).map(operation => operation.operationId)
+  }));
   blockers.push(...validateDependencies(operations));
   return createApprovedGovernancePlan({ guildId, compiledAt, compiledBy, inventoryFingerprint: inventoryFingerprint(inventory), desiredStateFingerprint: desiredStateFingerprint(desiredState), decisionSetFingerprint: decisionSetFingerprint(decisions), operations: blockers.length ? [] : operations.sort((left, right) => order[left.type] - order[right.type] || left.operationId.localeCompare(right.operationId)), blockedReasons: blockers });
 }

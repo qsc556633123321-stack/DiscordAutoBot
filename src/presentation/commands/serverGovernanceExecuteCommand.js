@@ -1,5 +1,5 @@
 const { InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
-const { createServerGovernanceExecutionSafetyFeature } = require('../../composition/serverGovernanceExecutionSafetyFeature');
+const { createDiscordCommandGovernanceExecutionFeature } = require('../../composition/serverGovernanceExecutionSafetyFeature');
 
 const data = new SlashCommandBuilder()
   .setName('server-governance-execute')
@@ -13,7 +13,7 @@ function receiptLabel(value) {
   return typeof value === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(value) ? value : null;
 }
 
-function createServerGovernanceExecuteCommand({ createFeature = createServerGovernanceExecutionSafetyFeature } = {}) {
+function createServerGovernanceExecuteCommand({ createFeature } = {}) {
   return {
     data,
     async execute(interaction) {
@@ -37,11 +37,11 @@ function createServerGovernanceExecuteCommand({ createFeature = createServerGove
 
       let receipt;
       try {
-        const feature = createFeature({ resolveGuild: async (id) => {
+        const feature = createFeature ? createFeature({ resolveGuild: async (id) => {
           if (id !== guildId) return null;
           const current = await interaction.client.guilds.fetch({ guild: guildId, force: true });
           return current?.id === guildId && current.ownerId ? current : null;
-        } });
+        } }) : createDiscordCommandGovernanceExecutionFeature(interaction.client);
         receipt = await feature.serverGovernanceExecutionSafety.execute({
           guildId,
           actorId,

@@ -62,7 +62,7 @@ async function verifyStateTransitions() {
   });
   const permission = { overwrites: [] };
   const operation = { expectedSnapshot: { type: 'text', name: 'Private chat' }, permission };
-  const privateTarget = { parentId: parent.id, permissionSummary: privateRows };
+  const privateTarget = { type: 'text', parentId: parent.id, parentCanonicalKey: parent.id, permissionSummary: privateRows };
   await adapter.createChannel({ guildId: 'guild', operation, verifiedTarget: privateTarget });
   await adapter.moveResource({ guildId: 'guild', resourceId: 'created', operation, verifiedTarget: { ...privateTarget, parentId: nextParent.id } });
   await adapter.renameResource({ guildId: 'guild', resourceId: 'created', operation });

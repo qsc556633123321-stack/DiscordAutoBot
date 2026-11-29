@@ -1,8 +1,8 @@
 # DiscordAutoBot Major Release Final Review
 
-**Status:** `KURO_AI_V1_BLOCKED`
+**Status:** `KURO_AI_V1_READY_FOR_DEPLOYMENT_REVIEW`
 **Production baseline:** Not live-verified in this repository session.
-**Current candidate:** local GitHub `main`; deployment remains a separate approval.
+**Candidate baseline:** `c7369d8`; the commit containing this report is the local candidate.
 
 ## Scope and product result
 
@@ -24,9 +24,9 @@ The final reconciliation release test applies the approved target shape to a fak
 The transaction layer records operation state, receipts, rollback evidence, and interrupted transactions. It is covered for rename, move, permission, and delete write failures; stale/permission drift; protected and unexpected-child deletion guards; early rollback; irreversible partial rollback; duplicate execution; confirmation mismatch; tampered plans; and restart recovery.
 
 The local candidate registers the Administrator-only execution subcommand
-and implements a separately gated REST HTTP endpoint. Execution stays
-disabled by default. Do not enable it until the remaining acceptance holds
-and separate production authorization are resolved. No `.env` file changed.
+and implements a separately gated REST HTTP endpoint. Execution stays disabled
+by default. A deployment review is not authorization to enable execution.
+No `.env` file changed.
 
 ## State and deployment procedure
 
@@ -34,10 +34,13 @@ Release-local stores use `src/data/server-governance-review-decisions.json`, `sr
 
 1. Pull the reviewed GitHub commit on the server without enabling execution.
 2. Verify the deployed commit and environment flags; do not print secrets.
-3. Perform a read-only inventory/preview, reconcile IDs, review actions, manifests, and the newly compiled fingerprint.
+3. Perform a read-only inventory/preview. Reconcile IDs and review actions,
+   manifests, and the in-memory reconciliation fingerprint without saving a plan.
 4. Confirm the bot can start and the existing slash-command registry remains complete. Keep governance execution disabled.
 5. Only after explicit human approval may a separately authorized operator enable the execution flag, generate a fresh plan, submit its exact confirmation, and monitor the receipt.
-6. Roll back by restoring the previous application release and the matching state backup. Never reuse an old confirmation or receipt to execute a changed plan.
+6. Stop all writers before rolling back application binaries. Preserve the live
+   transaction journal; never replace it with an older backup. Re-enable only a
+   compatible writer after verification. Never reuse an old confirmation or receipt.
 
 The non-executing smoke checklist is: bot readiness, command registration, dashboard/API health where deployed, guide/roadmap/welcome behavior, TempVoice creation lifecycle, ticket flow, game-role preview, and read-only governance preview. Any mismatch means stop and restore the previous release.
 
@@ -52,13 +55,21 @@ The non-executing smoke checklist is: bot readiness, command registration, dashb
 
 ## Kuro AI V1.0 authoritative release condition
 
-This document supersedes earlier READY wording. The codebase remains locally
-testable with Governance execution disabled, but V1 deployment review is blocked
-until the Dashboard/API REST-only topology, full Guild authorization, OAuth
-state/session persistence, fail-closed governance state, cross-process locking,
-and postcondition/rollback safety are verified by the aggregate gate and a
-separately authorized live read-only audit. Local fixture evidence is never a
-claim about the current production Guild.
+The 2026-11-29 local Major Release Gate exited **0**. B1 through B5 passed;
+the independently reproduced approval, ordering, deletion and retry issues
+have targeted regression coverage. This supersedes earlier checkpoint status.
+No production audit, deployment or Discord write was performed. Local fixture
+evidence is not a claim about the current production Guild.
+
+| Acceptance | Local evidence |
+| --- | --- |
+| B1 crash recovery | Real executor interruptions at five checkpoints; replay held |
+| B2 permission and immutable dry run | Exact principal bindings, executor permission preconditions, compensation and drift tests |
+| B3 backup/restore | Isolated JSON/SQLite coordination and journal-preserving restore regression |
+| B4 admin workflow | Real HTTP/OAuth and shared executor with persisted receipt; Discord replay refused |
+| B5 full-Guild acceptance | 16 categories, 43 channels, 10 game areas, position-only batch and fresh reconciliation |
+| Build and checks | Dashboard build, migration, legacy, quality and architecture passed; score 100/100, cycles 0, reverse dependencies 0 |
+| Safety defaults | Production audit: 0 vulnerabilities. Execution default OFF; unknown/protected automatic deletes and archive actions: 0 |
 
 ## Known limitations and rollout condition
 
@@ -67,7 +78,11 @@ claim about the current production Guild.
 - **B2:** New plans use schema v3 and fingerprint their concrete principals.
   Execution rejects role remapping before dispatch; existing v2 plans must be
   recompiled. Stateful fake tests now cover move and overwrite compensation.
-  Integrated security and QA sign-off is still pending.
+  The current ordering-aware schema is v4; earlier plans remain historical
+  records and must be recompiled. The saved-plan dry run validates the original
+  fingerprint, permissions bindings, and operation order without Discord writes.
+  Independent reviews reproduced and drove fixes for system channel protection,
+  changed approval contexts, unauthorized deletes, and ambiguous SDK retries.
 - **B3:** The offline backup tool verifies content and schema, uses existing
   SQLite lock sidecars without copying or replacing them, and restores only
   missing documents when the live journal matches exactly. Use
@@ -78,12 +93,31 @@ claim about the current production Guild.
   recover deleted Discord resources or messages.
 - **B4:** The Discord subcommand and Dashboard REST endpoint share the
   executor. Dashboard writes require the existing write flag and both
-  governance flags. HTTP boundary and transport tests passed offline.
-  Dashboard approval UI, full receipts, and end-to-end reconciliation
-  are still outstanding.
+  governance flags. Dashboard includes decision review, plan verification,
+  bound dry run, separate execution and delete confirmations, scoped receipts,
+  and fresh reconciliation. The REST route requires a session-bound proof and
+  rechecks the saved plan under the executor lock. Plan and decision writers
+  share that lock. One local HTTP/OAuth test walks review, compile, verification,
+  saved-plan dry run, approval, execution, persisted receipt, and reconciliation;
+  the real Discord command cannot replay the plan after Dashboard succeeds.
 - **B5:** The acceptance fixture covers shared areas, role visibility,
-  protected resources and order drift. Order drift requires review;
-  a full applied workflow is not yet verified.
+  protected resources and order drift. Bounded ordering uses a position-only
+  batch and fresh inventory comparison including parent and overwrites. Equal
+  positions are ordered by ID as documented by [Discord](https://docs.discord.com/developers/resources/guild#modify-guild-channel-positions).
+  An ambiguous write outcome remains under journal review, not an automatic retry.
+  The same end-to-end test covers all 16 categories, 43 managed channels,
+  and 10 game areas. It preserves TempVoice, Ticket and an explicitly retained
+  unknown channel. After a create or move, affected sibling groups are ordered
+  only by a newly reviewed plan built from fresh IDs and positions.
+  A category may be deleted only when the Bot can prove full visibility and
+  the fresh inventory has no children. Protected system IDs are checked again
+  immediately before a channel delete.
+
+Both mutation entrypoints keep ambiguous results in the journal. The Discord
+command uses a dedicated REST transport that does not retry network errors,
+5xx failures, or rate-limited writes; it does not start another Gateway client. The low-level
+deletion guard compares the final visible resource with the exact verified
+identity, parent and overwrites before writing.
 
 ### B2 Discord concurrency boundary
 

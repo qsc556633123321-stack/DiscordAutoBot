@@ -1,7 +1,7 @@
 # DiscordAutoBot Refactor Status
 
 ## Current Phase
-Kuro AI V1.0 Final Completion / local verification
+Kuro AI V1.0 local acceptance complete / deployment review pending
 
 ## Overall Progress
 Estimated local refactor progress: 97%. The major-release candidate has a
@@ -11,17 +11,12 @@ operator checklist. Governance plan fingerprints now bind schema version and
 Guild identity; execution confirmations bind plan, Guild, and actor. This does
 not deploy or enable governance execution.
 
-Release status is **MAJOR_RELEASE_BLOCKED**. Dashboard/API deployment remains
-NO-GO until its topology cannot create a second Discord Gateway client and every
-Guild-scoped route has server-side management authorization. Governance execution
-also remains disabled pending the mutation-safety blockers recorded below. The
-Kuro target architecture is documented, but Adaptive AI Core and Desktop
+The [V1.0 final release review](release/MAJOR_RELEASE_FINAL_REVIEW.md) is the
+single authority for the current local release disposition. It distinguishes
+local verification from the separately authorized live read-only audit and
+deployment. Dashboard/API uses REST without a second Gateway client.
+Governance execution remains disabled by default. Adaptive AI Core and Desktop
 Companion are not implemented.
-
-The authoritative V1.0 state is `KURO_AI_V1_BLOCKED` until the final aggregate
-gate and an explicitly approved live read-only deployment audit confirm the
-remaining operational safeguards. Earlier READY claims are historical fixture
-evidence only.
 
 ## Product Feature Progress
 - Server Governance v1: PHASE_1_MODEL_READY. The pure model, read-only inventory
@@ -65,14 +60,12 @@ evidence only.
 - Server Governance v1.5: SERVER_GOVERNANCE_V15_MAJOR_RC_READY. Immutable-plan
   transaction safety, confirmation binding, fresh-state verification, locks,
   rollback orchestration, interruption recovery, receipts, and fake-only
-  full-plan simulation are complete locally. No public execution command is
-  registered; execution remains disabled by default and no deployment is approved.
-- Major Release: `KURO_AI_V1_BLOCKED`. The 132-resource production-shaped
-  fixture remains a deterministic regression baseline, not evidence of the
-  current production Guild. The local candidate still needs persistent
-  Dashboard sessions, a factory-backed HTTP/OAuth integration suite, complete
-  execution postconditions, durable recovery/backup evidence, and the remaining
-  local aggregate release gates before deployment review can be approved.
+  full-plan simulation are covered locally. The Administrator-only Discord
+  subcommand and signed-approval Dashboard route share the same executor.
+  Execution is disabled by default and no deployment has been authorized.
+- Major Release: The 132-resource production-shaped fixture is a regression
+  baseline, not evidence about the current production Guild. The authoritative
+  review records release status, local test results and remaining live checks.
 - Game Role Feature: ROLES_PROVISIONED_SELECTION_UI_READY_NOT_DEPLOYED.
   Production manually created 10 specific roles with no rollback. The new
   /community games selector is gated by the parent game role and changes only
@@ -580,13 +573,10 @@ evidence only.
   Dashboard/API remains intentionally undeployed
 
 ## Deployment Readiness
-Bot-only deployment remains historical at the recorded SHA. The KU HUB
-Dashboard/API is **NOT READY FOR VULTR DEPLOYMENT**. Its Discord data boundary
-is now REST-only and does not construct a Gateway client, and OAuth state plus
-server-side Guild authorization have local coverage. Deployment remains blocked
-until durable session storage, factory-backed HTTP/OAuth integration coverage,
-the remaining Governance execution safety evidence, and a separately authorized
-live read-only audit are complete.
+The previous bot-only deployment is historical and unverified in this session.
+Dashboard/API REST-only topology, durable sessions, OAuth `state`, and
+server-side Guild authorization have local coverage. A local gate pass does
+not authorize Vultr access, deployment, enabling execution, or a migration.
 
 Target for first refactored Vultr deployment:
 - Guide publication runtime integration complete
@@ -596,10 +586,9 @@ Target for first refactored Vultr deployment:
 - Rollback path prepared
 
 ## Next Recommended Slice
-Dashboard/API session persistence and factory-backed HTTP integration: replace
-the development-only in-memory session fallback with an approved durable store,
-then exercise OAuth, logout, expiry, and Guild authorization over a real local
-HTTP server.
+Separately authorized production read-only deployment review. Confirm the single
+Bot, data paths, backups, flags, OAuth, Session configuration and rollback
+without starting a process or issuing a Discord write.
 
 ## Required Checks After Every Slice
 - Filesystem ownership preparation, Guide/Roadmap/Welcome closure, onboarding reader, and tracking-adapter migration suites PASS
@@ -680,6 +669,22 @@ Guide/Roadmap persistence and all JsonReader construction use their approved
 Infrastructure defaults. Filesystem ownership is MIGRATED.
 
 ## Last Updated
+2026-11-29: V1.0 local release acceptance, based on `c7369d8`.
+The saved-plan dry run uses the immutable plan and refuses stale principals,
+tampering, protected targets, and unprovable order projections. Dashboard now
+has administrator-scoped review, plan verification, dry run, short-lived
+session-bound approval, separate destructive confirmation, receipts and fresh
+reconciliation. REST execution rechecks the projection under the existing lock.
+Bounded channel ordering is fingerprinted; writes are position-only and use
+fresh inventory read-back. B1 through B5 passed, including cross-surface
+HTTP/Discord replay and full-Guild reconciliation. Major Release Gate: exit 0;
+Architecture 100/100, cycles 0, reverse dependencies 0, production audit 0
+vulnerabilities. Dashboard build passed. The authoritative state is
+`KURO_AI_V1_READY_FOR_DEPLOYMENT_REVIEW`. Governance execution stays OFF by
+default. No production action or deployment was performed.
+
+The entries below are historical checkpoints, not the current release state.
+
 2026-11-29: B4 now registers its Discord admin subcommand and a same-origin,
 session- and guild-checked REST execution endpoint. Both route to the shared
 executor and remain off by default. The Dashboard read-only flag also blocks

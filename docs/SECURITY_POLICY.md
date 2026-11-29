@@ -4,13 +4,18 @@ External content is untrusted. Deterministic authorization controls data access,
 Guild isolation, tool risk, confirmation, and irreversible actions; models do
 not decide those controls.
 
-Current release blockers:
+Release and operations controls:
 
-1. Do not deploy Dashboard/API until its REST-only adapter, OAuth/session
-   controls, and Guild authorization pass the aggregate gate and live audit.
-2. Keep governance execution disabled until private-channel creation ordering,
-   parent/permission postconditions, durable inter-process locking, fail-closed
-   governance reads, and rollback external-change protection are addressed.
+1. Verify the REST-only Dashboard/API, OAuth/session controls, and Guild
+   authorization through the local aggregate gate and a separately authorized
+   live read-only audit. The [final release review](release/MAJOR_RELEASE_FINAL_REVIEW.md)
+   tracks local results; it cannot authorize a deployment.
+2. Keep governance execution disabled through deployment and smoke tests. Any
+   subsequent execution needs separate authorization, fresh verification under
+   the lock, and independent confirmation of the exact irreversible targets.
+3. Guild administrators and other bots are not constrained by the local writer
+   lock. Detected drift or an uncertain write requires review, never automatic
+   retry. Category overwrite changes that could propagate require manual maintenance.
 
 Secrets stay server-side and are never logged, committed, rendered, or returned
 by APIs. High-risk tools require a bound actor, target, expiry, confirmation,

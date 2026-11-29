@@ -19,6 +19,10 @@ void (async () => {
   const old = resource('old', 'Old'); const doomed = resource('doomed', 'Doomed'); const created = { name: 'Created', type: 'text', canonicalKey: 'channel:created' }; const renamed = { ...old, name: 'Renamed' };
   const operations = [operation('01-create', ApprovedOperationType.CREATE_CHANNEL, null, created), operation('02-rename', ApprovedOperationType.RENAME_RESOURCE, old, renamed), operation('03-permission', ApprovedOperationType.UPDATE_PERMISSIONS, old, renamed), operation('04-delete', ApprovedOperationType.DELETE_CHANNEL, doomed, null)];
   const approved = plan([old, doomed], operations); const happyStore = store(); const happyGateway = gateway([old, doomed]); const happy = await execute(happyGateway, happyStore, approved);
+  const historicalGateway = gateway([old, doomed]);
+  const historical = await execute(historicalGateway, store(), { ...approved, schemaVersion: 3 });
+  assert.equal(historical.finalVerification.code, 'PLAN_INTEGRITY_FAILED');
+  assert.deepEqual(historicalGateway.calls, []);
   assert.equal(happy.status, 'SUCCEEDED'); assert.equal(happy.operationResults.length, 4); assert.equal(happy.rollbackResults.length, 0); assert.deepEqual(happyGateway.calls, ['CREATE_CHANNEL', 'RENAME_RESOURCE', 'UPDATE_PERMISSIONS', 'DELETE_CHANNEL']); assert.equal(happyGateway.calls.filter((item) => item === 'DELETE_CHANNEL').length, 1);
   const duplicate = await execute(happyGateway, happyStore, approved); assert.equal(duplicate.finalVerification.code, 'PLAN_ALREADY_EXECUTED'); assert.equal(happyGateway.calls.length, 4);
   const missingPermissionsGateway = gateway([old, doomed]);
@@ -46,6 +50,19 @@ void (async () => {
   assert.equal(timeoutReceipt.status, 'INTERRUPTED_REQUIRES_REVIEW');
   assert.equal(timeoutStore.transactions[0].pendingWrite.resourceId, doomed.id);
   assert.equal(deleteAttempts, 1);
+  const nextDoomed = resource('next-doomed', 'Next doomed');
+  const nextDelete = operation('05-delete', ApprovedOperationType.DELETE_CHANNEL, nextDoomed);
+  const partialDeleteGateway = gateway([doomed, nextDoomed]);
+  const deleteChannel = partialDeleteGateway.deleteChannel;
+  partialDeleteGateway.deleteChannel = async (request) => {
+    if (request.resourceId === nextDoomed.id) throw new Error('second delete outcome unknown');
+    return deleteChannel(request);
+  };
+  const partialDeleteStore = store();
+  const partialDeleteReceipt = await execute(partialDeleteGateway, partialDeleteStore, plan([doomed, nextDoomed], [operations[3], nextDelete]));
+  assert.equal(partialDeleteReceipt.status, 'INTERRUPTED_REQUIRES_REVIEW');
+  assert.deepEqual(partialDeleteReceipt.irreversibleOperationsCompleted, [operations[3].operationId]);
+  assert.equal(partialDeleteStore.transactions[0].pendingWrite.operationId, nextDelete.operationId);
   const rejectedGateway = gateway([doomed]);
   rejectedGateway.deleteChannel = async () => { throw new Error('unclassified failure after dispatch'); };
   assert.equal((await execute(rejectedGateway, store(), plan([doomed], [operations[3]]))).status, 'INTERRUPTED_REQUIRES_REVIEW');

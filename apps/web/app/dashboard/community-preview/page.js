@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import GovernanceHistory from '../../../components/GovernanceHistory';
+import GovernanceWorkflow from '../../../components/GovernanceWorkflow';
 import LoadingSkeleton from '../../../components/LoadingSkeleton';
 import { Card, CardDescription, CardTitle } from '../../../components/ui/card';
 import { apiFetch } from '../../../lib/api';
@@ -37,7 +38,7 @@ export default function CommunityPreviewPage() {
   return <GuildGovernance key={guildId} guildId={guildId} />;
 }
 
-function useGovernance(view, guildId) {
+function useGovernance(view, guildId, revision = 0) {
   const [result, setResult] = useState({ status: 'loading' });
   useEffect(() => {
     const request = new AbortController();
@@ -45,15 +46,17 @@ function useGovernance(view, guildId) {
       if (!request.signal.aborted && next) setResult(next);
     });
     return () => request.abort();
-  }, [view, guildId]);
+  }, [view, guildId, revision]);
   return result;
 }
 
 function GuildGovernance({ guildId }) {
   const preview = useGovernance('preview', guildId);
-  const history = useGovernance('history', guildId);
+  const [revision, setRevision] = useState(0);
+  const history = useGovernance('history', guildId, revision);
   return <div className="space-y-5">
-    <Card><CardTitle>社群結構預覽</CardTitle><CardDescription>唯讀 · Guild ID: {guildId}</CardDescription></Card>
+    <Card><CardTitle>社群結構預覽</CardTitle><CardDescription>Guild ID: {guildId}</CardDescription></Card>
+    <GovernanceWorkflow guildId={guildId} onHistoryChanged={() => setRevision((value) => value + 1)} />
     <GovernanceHistory result={history} />
     {preview.status === 'ready' ? <Preview data={preview.data} />
       : preview.status === 'loading' ? <div role="status" aria-label="載入結構預覽"><LoadingSkeleton rows={3} /></div>

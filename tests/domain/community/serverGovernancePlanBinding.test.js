@@ -24,10 +24,11 @@ function planFor(guildId) {
 const guildAPlan = planFor('guild-a');
 const guildBPlan = planFor('guild-b');
 
-assert.equal(APPROVED_PLAN_SCHEMA_VERSION, 3);
+// V4 binds raw ordering metadata and the declared member sequence.
+assert.equal(APPROVED_PLAN_SCHEMA_VERSION, 4);
 assert.notEqual(guildAPlan.planFingerprint, guildBPlan.planFingerprint);
 assert.equal(isApprovedPlanFingerprintValid(guildAPlan), true);
-assert.equal(isApprovedPlanFingerprintValid({ ...guildAPlan, schemaVersion: 2 }), false);
+assert.equal(isApprovedPlanFingerprintValid({ ...guildAPlan, schemaVersion: 3 }), false);
 
 const confirmation = requiredConfirmation({
   planFingerprint: guildAPlan.planFingerprint,

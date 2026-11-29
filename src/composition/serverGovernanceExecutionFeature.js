@@ -7,12 +7,15 @@ const { createDiscordGuildStructureMutationGateway } = require('../infrastructur
 const { createDiscordGuildChannelInventoryAdapter } = require('../infrastructure/discord/discordGuildChannelInventoryAdapter');
 const { createServerGovernanceIdentityResolver } = require('../infrastructure/discord/serverGovernanceIdentityResolver');
 const { createServerGovernanceResourceIdentityPolicy } = require('../domain/community/serverGovernanceResourceIdentityPolicy');
+const { canOrderChannel, projectChannelPositions, validChannelOrdering } = require('../domain/community/serverGovernanceOrdering');
+
+const channelOrderingPolicy = Object.freeze({ canOrderChannel, projectChannelPositions, validChannelOrdering });
 
 function createGovernanceExecutionIdentityOptions({ resolveGuild, classifyResource, desiredState }) {
   const roleNames = Object.freeze({ everyone: '@everyone', ...Object.fromEntries(ROLES.map((role) => [role.key, role.name])), ...Object.fromEntries(GAME_REGISTRY.map((game) => [getGameRoleKey(game.id), getGameRoleName(game)])) });
   const identityResolver = createServerGovernanceIdentityResolver({ roleNames });
   const resourceIdentityPolicy = createServerGovernanceResourceIdentityPolicy({ desiredState });
-  return { resolveGuild, classifyResource, roleNames, classifyInventory: resourceIdentityPolicy.classifyInventory, resolveRolesByKey: identityResolver.resolveRolesByKey };
+  return { resolveGuild, classifyResource, roleNames, classifyInventory: resourceIdentityPolicy.classifyInventory, resolveRolesByKey: identityResolver.resolveRolesByKey, channelOrderingPolicy };
 }
 
 function createServerGovernanceExecutionFeature({ resolveGuild, classifyResource } = {}) {

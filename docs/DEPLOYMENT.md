@@ -9,7 +9,11 @@ configuration, reverse proxy, data preservation, and rollback command. The API
 must use a topology that cannot start a second Gateway bot. No Supabase migration
 or Governance execution is included in this rollout.
 
-Rollback means stop the new release, restore the known single-bot process, and
-restore verified configuration/data backups. It must not claim to undo Discord
-deletions or external changes. See existing KU HUB rollout runbooks under
-`docs/deployment/` for the operational checklist.
+Rollback means stop all active writers before switching binaries, retain the
+live transaction journal, and restore the known compatible single-bot process.
+Never overwrite a live SQLite lock database or sidecar, or replace newer
+transaction evidence with an older JSON backup. If journal compatibility or
+identity cannot be established, stop and review; do not resume execution.
+Rollback does not undo Discord deletions or external changes. See the
+[final release review](release/MAJOR_RELEASE_FINAL_REVIEW.md) and existing
+KU HUB rollout runbooks under `docs/deployment/` for the operational checklist.

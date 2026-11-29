@@ -1,10 +1,12 @@
 const { ChannelType, PermissionFlagsBits, PermissionsBitField, OverwriteType } = require('discord.js');
+const { isDeepStrictEqual } = require('node:util');
 const { effectiveGovernancePermissions, canManageGovernanceChannel } = require('./discordGovernanceEffectivePermissions');
 const { assertNoCategoryPropagation, sameOverwrites } = require('./discordGovernanceOverwriteComparison');
+const { channelOrderingMetadata, isSystemChannel } = require('./discordGovernanceOrderingMetadata');
 function toInventoryType(channel) { return channel?.type === ChannelType.GuildCategory ? 'category' : channel?.type === ChannelType.GuildVoice ? 'voice' : 'text'; }
 function toIdentityResource(channel) { return { id: channel.id, name: channel.name, type: toInventoryType(channel), parentId: channel.parentId || null }; }
 
-function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyResource = () => ({}), classifyInventory, roleNames = {}, resolveRolesByKey } = {}) {
+function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyResource = () => ({}), classifyInventory, roleNames = {}, resolveRolesByKey, channelOrderingPolicy } = {}) {
   if (typeof resolveGuild !== 'function') throw new TypeError('DiscordGuildStructureMutationGateway requires resolveGuild');
   async function guildFor(guildId) {
     const guild = await resolveGuild(guildId);
@@ -26,12 +28,13 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
       throw new Error('Governance inventory contains an unreadable entry');
     }
     const channels = [...collection.values()].filter(Boolean);
-    const stableClassifications = Object.fromEntries(channels.map((channel) => [channel.id, classifyResource(channel) || {}]));
+    const stableClassifications = Object.fromEntries(channels.map((channel) => [channel.id, { ...classifyResource(channel),
+      ...(isSystemChannel(guild, channel.id) ? { owner: 'SYSTEM_PROTECTED' } : {}) }]));
     const resolvedClassifications = typeof classifyInventory === 'function' ? classifyInventory(channels.map(toIdentityResource), stableClassifications) || {} : {};
     return channels.map((channel) => {
       if (strict && typeof channel.permissionOverwrites?.cache?.values !== 'function') throw new Error('Governance overwrite read-back unavailable');
       const classified = { ...(stableClassifications[channel.id] || {}), ...(resolvedClassifications[channel.id] || {}) };
-      return { id: channel.id, name: channel.name, type: toInventoryType(channel), position: channel.position, parentId: channel.parentId || null, parentCanonicalKey: classified.parentCanonicalKey || null, canonicalKey: classified.canonicalKey || null, purpose: classified.purpose || 'unknown', owner: classified.owner || 'UNKNOWN', lifecycle: classified.lifecycle || 'unknown', accessProfile: classified.accessProfile || null, accessRoleKey: classified.accessRoleKey || null, replacementKey: classified.replacementKey || null, migrationReviewReason: classified.migrationReviewReason || null, permissionSummary: [...(channel.permissionOverwrites?.cache?.values?.() || [])].map((overwrite) => ({ id: overwrite.id, type: overwrite.type, allow: overwrite.allow?.bitfield?.toString?.() || '', deny: overwrite.deny?.bitfield?.toString?.() || '' })) };
+      return { id: channel.id, name: channel.name, type: toInventoryType(channel), ...channelOrderingMetadata(guild, channel, classified), parentId: channel.parentId || null, parentCanonicalKey: classified.parentCanonicalKey || null, canonicalKey: classified.canonicalKey || null, purpose: classified.purpose || 'unknown', owner: classified.owner || 'UNKNOWN', lifecycle: classified.lifecycle || 'unknown', accessProfile: classified.accessProfile || null, accessRoleKey: classified.accessRoleKey || null, replacementKey: classified.replacementKey || null, migrationReviewReason: classified.migrationReviewReason || null, permissionSummary: [...(channel.permissionOverwrites?.cache?.values?.() || [])].map((overwrite) => ({ id: overwrite.id, type: overwrite.type, allow: overwrite.allow?.bitfield?.toString?.() || '', deny: overwrite.deny?.bitfield?.toString?.() || '' })) };
     });
   }
   function resolveChannel(guild, resourceId) {
@@ -54,6 +57,51 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
       if (!principals.length || principals.some(id => !id)) throw Object.assign(new Error('Unresolved governance principal'), { code: 'ROLE_NOT_FOUND' });
       return principals.map((id) => ({ id, type: directive.roleKey === 'owner' ? OverwriteType.Member : OverwriteType.Role, allow: directive.allow, deny: directive.deny }));
     });
+  }
+  async function readOrderingInventory(guild) {
+    const inventory = channelInventory(guild, await guild.channels.fetch(), true);
+    return inventory.sort((a, b) => a.id.localeCompare(b.id)).map(row => ({ ...row, permissionSummary: row.permissionSummary.sort((a, b) => a.id.localeCompare(b.id)) }));
+  }
+  async function orderingGuild(guildId) {
+    const guild = await guildFor(guildId);
+    if (guild.id !== guildId) throw new Error('Governance ordering guild identity mismatch');
+    return guild;
+  }
+  function orderingPrecondition(message, observed) {
+    return Object.assign(new Error(message), { code: 'RESOURCE_PRECONDITION_FAILED', requiresReview: true, writeNotApplied: true, observed });
+  }
+  async function assertCompleteCategoryVisibility(guild) {
+    const roles = await guild.roles.fetch();
+    const bot = await guild.members.fetchMe({ force: true });
+    const permissionsByRole = new Map([...roles.values()].map(role => [role.id, role.permissions.bitfield]));
+    const bits = effectiveGovernancePermissions({ guildId: guild.id, ownerId: guild.ownerId, memberId: bot.id,
+      roleIds: [...bot.roles.cache.keys()], permissionsByRole, overwrites: [] });
+    if (!(bits & PermissionFlagsBits.Administrator)) throw orderingPrecondition('Cannot prove visibility of every category child');
+  }
+  async function assertCreateTargetAbsent(guild, target, verifiedTarget) {
+    if (!verifiedTarget) return;
+    const observed = channelInventory(guild, await guild.channels.fetch(), true);
+    const { canonicalKey, parentId, type } = verifiedTarget;
+    const parent = parentId ? observed.find(row => row.id === parentId && row.type === 'category') : null;
+    if ((parentId && (!parent || parent.canonicalKey !== verifiedTarget.parentCanonicalKey || parent.owner === 'SYSTEM_PROTECTED')) ||
+        (verifiedTarget.permissionsSynced && !sameOverwrites(parent?.permissionSummary, verifiedTarget.permissionSummary))) {
+      throw orderingPrecondition('Create destination changed before dispatch', parent);
+    }
+    const appeared = observed.find(row => (canonicalKey && row.canonicalKey === canonicalKey) ||
+      (row.type === type && row.parentId === parentId && row.name === target.displayName));
+    if (appeared) throw orderingPrecondition('Create target already exists', appeared);
+  }
+  function assertDeleteTargetUnchanged(guild, channels, resourceId, verifiedBefore) {
+    if (!verifiedBefore) return;
+    const inventory = channelInventory(guild, channels, true);
+    const observed = inventory.find(row => row.id === resourceId);
+    const parent = inventory.find(row => row.id === observed?.parentId && row.type === 'category');
+    const synced = Boolean(parent && sameOverwrites(parent.permissionSummary, observed?.permissionSummary));
+    const keys = ['id', 'type', 'name', 'parentId', 'parentCanonicalKey', 'canonicalKey', 'owner', 'lifecycle', 'purpose', 'orderProtected'];
+    if (!observed || keys.some(key => !Object.hasOwn(verifiedBefore, key) || verifiedBefore[key] !== observed[key]) ||
+        verifiedBefore.permissionsSynced !== synced || !sameOverwrites(verifiedBefore.permissionSummary, observed.permissionSummary)) {
+      throw orderingPrecondition('Delete target changed immediately before dispatch', observed);
+    }
   }
   return Object.freeze({
     async readRolesByKey({ guildId }) {
@@ -98,9 +146,58 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
       });
       if (!canManageGovernanceChannel(effective)) throw new Error('Governance operation would leave the Bot without channel management access');
     },
-    async createCategory({ guildId, target, permission = null, verifiedTarget }) { const guild = await guildFor(guildId); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildCategory, ...(permission ? { permissionOverwrites: verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
-    async createTextChannel({ guildId, target, parentResourceId = null, permission = null, verifiedTarget }) { const guild = await guildFor(guildId); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildText, parent: verifiedTarget ? verifiedTarget.parentId : parentResourceId || resolveParent(guild, target.parentKey), ...(permission ? { permissionOverwrites: verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
-    async createVoiceChannel({ guildId, target, parentResourceId = null, permission = null, verifiedTarget }) { const guild = await guildFor(guildId); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildVoice, parent: verifiedTarget ? verifiedTarget.parentId : parentResourceId || resolveParent(guild, target.parentKey), ...(permission ? { permissionOverwrites: verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
+    async assertCategoryDeletionVisibility({ guildId }) { await assertCompleteCategoryVisibility(await guildFor(guildId)); },
+    async prepareChannelOrdering({ guildId, operation, createdIds }) {
+      const guild = await orderingGuild(guildId);
+      const before = await readOrderingInventory(guild);
+      if (!channelOrderingPolicy?.validChannelOrdering(operation.ordering)) throw orderingPrecondition('Invalid or unavailable governance ordering scope', before);
+      const { canOrderChannel, projectChannelPositions } = channelOrderingPolicy;
+      function hasUniqueIdentity(id, key) {
+        const matches = before.filter(row => row.canonicalKey === key);
+        return matches.length === 1 && matches[0].id === id;
+      }
+      const positionsById = new Map();
+      try {
+        for (const group of operation.ordering.groups) {
+          const parentId = group.parentKey === null ? null : group.parentId || createdIds.get(group.parentKey);
+          if (group.parentKey && (!parentId || !hasUniqueIdentity(parentId, group.parentKey) || !before.some(row => row.id === parentId && row.type === 'category'))) {
+            throw new Error('Governance ordering parent changed');
+          }
+          const siblings = before.filter(row => row.parentId === parentId && row.orderingType === group.type);
+          const ids = group.members.map(member => {
+            const id = member.id || createdIds.get(member.key);
+            const row = siblings.find(candidate => candidate.id === id && candidate.canonicalKey === member.key);
+            if (!row || !hasUniqueIdentity(id, member.key) || !canOrderChannel(row) || row.type !== group.type) throw new Error('Governance ordering member changed, ambiguous or protected');
+            return id;
+          });
+          for (const [id, position] of projectChannelPositions(siblings, ids)) positionsById.set(id, position);
+        }
+      } catch (error) { throw orderingPrecondition(error.message, before); }
+      const positions = before.filter(row => positionsById.has(row.id) && positionsById.get(row.id) !== row.position).map(row => ({ channel: row.id, position: positionsById.get(row.id) }));
+      const expected = before.map(row => positionsById.has(row.id) ? { ...row, position: positionsById.get(row.id) } : row);
+      return { before, expected, positions };
+    },
+    async applyChannelOrdering({ guildId, ordering }) {
+      let guild, observed;
+      try {
+        guild = await orderingGuild(guildId);
+        observed = await readOrderingInventory(guild);
+      } catch (error) {
+        throw orderingPrecondition('Governance ordering inventory unavailable before dispatch');
+      }
+      if (!isDeepStrictEqual(observed, ordering.before)) throw orderingPrecondition('Governance ordering inventory changed before dispatch', observed);
+      if (ordering.positions.length) {
+        if (typeof guild.channels.setPositions !== 'function') throw orderingPrecondition('Discord channel positions are unavailable', observed);
+        await guild.channels.setPositions(ordering.positions.map(({ channel, position }) => ({ channel, position })));
+      }
+    },
+    async verifyChannelOrdering({ guildId, ordering }) {
+      const observed = await readOrderingInventory(await orderingGuild(guildId));
+      return { matches: isDeepStrictEqual(observed, ordering.expected), observed };
+    },
+    async createCategory({ guildId, target, permission = null, verifiedTarget }) { const guild = await guildFor(guildId); await assertCreateTargetAbsent(guild, target, verifiedTarget); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildCategory, ...(permission ? { permissionOverwrites: verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
+    async createTextChannel({ guildId, target, parentResourceId = null, permission = null, verifiedTarget }) { const guild = await guildFor(guildId); await assertCreateTargetAbsent(guild, target, verifiedTarget); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildText, parent: verifiedTarget ? verifiedTarget.parentId : parentResourceId || resolveParent(guild, target.parentKey), ...(permission ? { permissionOverwrites: verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
+    async createVoiceChannel({ guildId, target, parentResourceId = null, permission = null, verifiedTarget }) { const guild = await guildFor(guildId); await assertCreateTargetAbsent(guild, target, verifiedTarget); const channel = await guild.channels.create({ name: target.displayName, type: ChannelType.GuildVoice, parent: verifiedTarget ? verifiedTarget.parentId : parentResourceId || resolveParent(guild, target.parentKey), ...(permission ? { permissionOverwrites: verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission) } : {}), reason: 'Server governance reconciliation' }); return Object.freeze({ resourceId: channel.id }); },
     async moveChannel({ guildId, resourceId, parentKey, parentResourceId = null, permission = null, verifiedTarget }) {
       const guild = await guildFor(guildId);
       const channel = resolveChannel(guild, resourceId);
@@ -133,8 +230,25 @@ function createDiscordGuildStructureMutationGateway({ resolveGuild, classifyReso
       await resolveChannel(guild, resourceId).permissionOverwrites.set(overwritePayload(guild, permission), 'Server governance permission reconciliation');
     },
     async applyChannelPermissions({ guildId, resourceId, permission, verifiedTarget }) { const guild = await guildFor(guildId); await resolveChannel(guild, resourceId).permissionOverwrites.set(verifiedTarget?.permissionSummary ?? overwritePayload(guild, permission), 'Server governance permission reconciliation'); },
-    async deleteChannel({ guildId, resourceId }) { const guild = await guildFor(guildId); await resolveChannel(guild, resourceId).delete('Server governance safe delete'); },
-    async deleteCategory({ guildId, resourceId }) { const guild = await guildFor(guildId); const category = resolveChannel(guild, resourceId); if ([...guild.channels.cache.values()].some((channel) => channel.parentId === category.id)) throw Object.assign(new Error('Category still has children'), { code: 'BLOCKED_CATEGORY_NOT_EMPTY_SAFE' }); await category.delete('Server governance safe delete'); }
+    async deleteChannel({ guildId, resourceId, verifiedBefore }) {
+      const guild = await guildFor(guildId);
+      const channels = await guild.channels.fetch();
+      const channel = channels.get(resourceId);
+      if (!channel || channel.type === ChannelType.GuildCategory || isSystemChannel(guild, resourceId)) throw orderingPrecondition('Channel deletion target changed or is protected');
+      assertDeleteTargetUnchanged(guild, channels, resourceId, verifiedBefore);
+      await channel.delete('Server governance safe delete');
+    },
+    async deleteCategory({ guildId, resourceId, verifiedBefore }) {
+      const guild = await guildFor(guildId);
+      await assertCompleteCategoryVisibility(guild);
+      const channels = await guild.channels.fetch();
+      const category = channels.get(resourceId);
+      if (category?.type !== ChannelType.GuildCategory || isSystemChannel(guild, resourceId) || [...channels.values()].some(channel => channel.parentId === resourceId)) {
+        throw orderingPrecondition('Category deletion target is not a proven empty, unprotected category');
+      }
+      assertDeleteTargetUnchanged(guild, channels, resourceId, verifiedBefore);
+      await category.delete('Server governance safe delete');
+    }
   });
 }
 

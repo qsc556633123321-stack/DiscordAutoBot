@@ -1,19 +1,38 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { ChannelType, PermissionFlagsBits: flags, PermissionsBitField } = require('discord.js');
 const { buildFullGuildDesiredState } = require('../../src/domain/community/serverGovernanceDesiredState');
 const { buildFullGuildGovernancePreview } = require('../../src/application/community/createServerGovernancePlanUseCase');
 const { compileApprovedGovernancePlan } = require('../../src/application/community/serverGovernanceApprovedPlanUseCase');
+const { dryRunWithExecutionPreconditions } = require('../../src/application/community/serverGovernanceApprovedPlanDryRun');
+const { createApprovedGovernancePlan, createApprovedOperation, inventoryFingerprint, desiredStateFingerprint, decisionSetFingerprint } = require('../../src/domain/community/serverGovernanceApprovedPlan');
 const { createResourceFingerprint } = require('../../src/domain/community/serverGovernanceReviewDecisionPolicy');
 const { ROLES } = require('../../src/domain/community/communityArchitectureV3');
+const GAME_REGISTRY = require('../../src/domain/games/gameRegistry');
+const { getGameRoleKey, getGameRoleName } = require('../../src/domain/games/gameAccessPolicy');
 const { createGovernanceExecutionIdentityOptions } = require('../../src/composition/serverGovernanceExecutionFeature');
+const { createServerGovernanceExecutionSafetyFeature } = require('../../src/composition/serverGovernanceExecutionSafetyFeature');
+const { createServerGovernanceApprovedPlanFeature } = require('../../src/composition/serverGovernanceApprovedPlanFeature');
+const { createServerGovernanceReviewFeature } = require('../../src/composition/serverGovernanceReviewFeature');
+const { createJsonGovernanceApprovedPlanStore } = require('../../src/infrastructure/storage/jsonGovernanceApprovedPlanStore');
+const { createJsonGovernanceReviewDecisionStore } = require('../../src/infrastructure/storage/jsonGovernanceReviewDecisionStore');
+const { createJsonGovernanceExecutionTransactionStore } = require('../../src/infrastructure/storage/jsonGovernanceExecutionTransactionStore');
+const { createServerGovernanceExecuteCommand } = require('../../src/presentation/commands/serverGovernanceExecuteCommand');
+const { createDashboardApp } = require('../../apps/api/server');
+const { createGovernanceWorkflow } = require('../../apps/api/governance-workflow');
+const { createDashboardSessionStore } = require('../../apps/api/dashboardSessionStore');
+const { compareChannelPositions } = require('../../src/domain/community/serverGovernanceOrdering');
 const { createDiscordGuildChannelInventoryAdapter } = require('../../src/infrastructure/discord/discordGuildChannelInventoryAdapter');
 const { createDiscordGuildStructureMutationGateway } = require('../../src/infrastructure/discord/discordGuildStructureMutationGateway');
 const { createDiscordGovernancePlanExecutionAdapter } = require('../../src/infrastructure/discord/discordGovernancePlanExecutionAdapter');
 const { effectiveGovernancePermissions } = require('../../src/infrastructure/discord/discordGovernanceEffectivePermissions');
 
-const guildId = 'b5-fixture';
-const ownerId = 'fixture-owner';
+const guildId = '123456789012345678';
+const ownerId = '123456789012345679';
 const desiredState = buildFullGuildDesiredState();
 const sharedAreas = {
   entry: ['welcome', 'rules', 'announcements', 'guide', 'roles'],
@@ -48,12 +67,20 @@ function fakeGuild({ channels = [], classifications = {} } = {}) {
     const id = `role:${key}`;
     return [id, { id, name, permissions: new PermissionsBitField() }];
   })]);
+  for (const game of GAME_REGISTRY) {
+    const id = `role:${getGameRoleKey(game.id)}`;
+    roles.set(id, { id, name: getGameRoleName(game), permissions: new PermissionsBitField() });
+  }
   roles.set('bot-role', { id: 'bot-role', name: 'Fixture Bot', permissions: new PermissionsBitField(flags.Administrator) });
-  const guild = { ownerId, channels: { cache, fetch: async () => new Map(cache) }, roles: { everyone, cache: roles, fetch: async () => new Map(roles) },
-    members: { fetchMe: async () => ({ id: 'fixture-bot', roles: { cache: new Map([['bot-role', roles.get('bot-role')]]) } }) } };
+  const writes = [];
+  const guild = { id: guildId, ownerId, channels: { cache, fetch: async () => new Map(cache), setPositions: async (positions) => {
+    writes.push(positions);
+    for (const { channel, position } of positions) cache.get(channel).position = position;
+  } }, roles: { everyone, cache: roles, fetch: async () => new Map(roles) },
+    members: { fetch: async ({ user }) => ({ id: user }), fetchMe: async () => ({ id: 'fixture-bot', roles: { cache: new Map([['bot-role', roles.get('bot-role')]]) } }) } };
   const options = createGovernanceExecutionIdentityOptions({ desiredState, classifyResource: channel => classifications[channel.id],
     resolveGuild: async id => { assert.equal(id, guildId); return guild; } });
-  return { guild, options, roles, inventory: () => createDiscordGuildChannelInventoryAdapter(options).readGuildInventory({ guildId }) };
+  return { guild, options, roles, writes, inventory: () => createDiscordGuildChannelInventoryAdapter(options).readGuildInventory({ guildId }) };
 }
 
 function canonicalChannels() {
@@ -127,6 +154,123 @@ test('B5 notices position-only drift instead of reporting an ordered guild as re
   }
 });
 
+test('B4/B5 apply a full-Guild ordering via HTTP and reconcile; Discord cannot replay it', async t => {
+  const channels = canonicalChannels();
+  for (const type of ['category', 'text', 'voice']) {
+    const groups = new Map();
+    for (const channel of channels.filter(row => row.type === channelTypes[type])) {
+      if (!groups.has(channel.parentId)) groups.set(channel.parentId, []);
+      groups.get(channel.parentId).push(channel);
+    }
+    for (const group of groups.values()) {
+      const positions = group.map(row => row.position).reverse();
+      group.forEach((channel, index) => { channel.position = positions[index]; });
+    }
+  }
+  channels.push(fakeChannel({ id: 'tempvoice', name: 'active room', type: ChannelType.GuildVoice, parentId: resourceId('category:community'), position: 100 }));
+  channels.push(fakeChannel({ id: 'ticket', name: 'ticket-104', type: ChannelType.GuildText, parentId: resourceId('category:support'), position: 100 }));
+  const unknownId = '123456789012345681';
+  channels.push(fakeChannel({ id: unknownId, name: 'Unreviewed club', type: ChannelType.GuildText, position: 200 }));
+  const fixture = fakeGuild({ channels, classifications: {
+    tempvoice: { owner: 'MANAGED_RUNTIME', lifecycle: 'temporary', purpose: 'runtime_voice' },
+    ticket: { owner: 'MANAGED_RUNTIME', lifecycle: 'runtime', purpose: 'ticket' }
+  } });
+  const adapter = createDiscordGovernancePlanExecutionAdapter(fixture.options);
+  const gateway = createDiscordGuildStructureMutationGateway(fixture.options);
+  const rolesByKey = await adapter.readRolesByKey({ guildId });
+  const canonicalCreates = compile([], [], rolesByKey).operations.filter(op => op.type.startsWith('CREATE_'));
+  assert.equal(canonicalCreates.length, 59);
+  for (const operation of canonicalCreates) {
+    const channel = fixture.guild.channels.cache.get(resourceId(operation.canonicalTargetKey));
+    const rows = await gateway.resolvePermissionSummary({ guildId, permission: operation.permission });
+    channel.permissionOverwrites = fakeChannel({ rows }).permissionOverwrites;
+  }
+  const before = await adapter.readInventory({ guildId });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-full-workflow-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const decisionStore = createJsonGovernanceReviewDecisionStore({ filePath: path.join(directory, 'decisions.json') });
+  const planStore = createJsonGovernanceApprovedPlanStore({ filePath: path.join(directory, 'plans.json') });
+  const transactionStore = createJsonGovernanceExecutionTransactionStore({ filePath: path.join(directory, 'transactions.json') });
+  const resolveGuild = fixture.options.resolveGuild;
+  const classifyResource = fixture.options.classifyResource;
+  const service = createServerGovernanceExecutionSafetyFeature({ resolveGuild, mutationGateway: adapter, planStore, decisionStore,
+    transactionStore, configuration: { executionEnabled: true } }).serverGovernanceExecutionSafety;
+  const workflow = createGovernanceWorkflow({ resolveGuild, transactions: transactionStore,
+    createPlans: () => createServerGovernanceApprovedPlanFeature({ resolveGuild, classifyResource, decisionStore, planStore, transactionStore }),
+    createReview: () => createServerGovernanceReviewFeature({ resolveGuild, classifyResource, decisionStore, transactionStore }) });
+  const app = createDashboardApp({ db: createDashboardSessionStore(directory, 'b'.repeat(32)), discord: {
+    getManageableGuilds: async () => [{ id: guildId }]
+  }, governanceWorkflow: workflow, governanceExecution: service, canExecuteGovernanceWrites: () => true,
+  fetch: async url => Response.json(url.endsWith('/oauth2/token') ? { access_token: 'fixture-access', expires_in: 3600 } : { id: ownerId }) });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const request = (route, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${route}`, { redirect: 'manual', ...options });
+  const login = await request('/auth/discord');
+  const state = new URL(login.headers.get('location')).searchParams.get('state');
+  const loggedIn = await request(`/auth/discord/callback?code=test&state=${state}`, { headers: { cookie: login.headers.getSetCookie()[0].split(';')[0] } });
+  assert.equal(loggedIn.status, 302);
+  const headers = { cookie: loggedIn.headers.getSetCookie().find(value => value.startsWith('dcos_session=')).split(';')[0],
+    origin: new URL(process.env.DASHBOARD_WEB_URL || 'http://localhost:3000').origin, 'content-type': 'application/json' };
+  const post = async (suffix, body, status = 200) => {
+    const response = await request(`/api/guilds/${guildId}/governance-${suffix}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    const dto = await response.json();
+    assert.equal(response.status, status, JSON.stringify(dto));
+    return dto;
+  };
+  const act = (action, input = {}) => post('workflow', { action, ...input });
+  const inspected = await act('inspect');
+  assert.ok(inspected.preview.reviewManifest.entries.some(row => row.resourceId === unknownId && row.decisionState === 'UNDECIDED'));
+  assert.equal((await act('compile')).plan.status, 'BLOCKED');
+  await act('decide', { resourceId: unknownId, decision: 'KEEP' });
+  const { plan } = await act('compile');
+  assert.equal(plan.status, 'READY_FOR_EXECUTION_REVIEW', plan.blockedReasons.join(', '));
+  assert.deepEqual(plan.operations.map(op => op.type), ['REORDER_CHANNELS']);
+  const [ordering] = plan.operations;
+  assert.ok(ordering.ordering.groups.some(group => group.type === 'category'));
+  assert.ok(ordering.ordering.groups.some(group => group.parentKey === 'category:entry'));
+  const binding = { planFingerprint: plan.planFingerprint };
+  assert.equal((await act('verify', binding)).verification.status, 'VALID');
+  const { simulation } = await act('dry-run', binding);
+  assert.equal(simulation.status, 'VALID');
+  assert.equal(simulation.planFingerprint, plan.planFingerprint);
+  assert.deepEqual(simulation.operations, plan.operations);
+  assert.equal(simulation.writes, 0);
+  assert.deepEqual(fixture.writes, []);
+  const approval = await act('approval', binding);
+  const executionInput = { ...binding, confirmation: approval.confirmation, approvalProof: approval.approvalProof };
+  const execution = await post('execution', executionInput);
+  assert.equal(execution.status, 'SUCCEEDED');
+  const { receipt } = await act('receipt', { transactionId: execution.transactionId });
+  assert.equal(receipt.status, 'SUCCEEDED');
+  assert.equal(receipt.operationResults[0].state, 'SUCCEEDED');
+  assert.equal((await post('execution', executionInput, 409)).code, 'PLAN_ALREADY_EXECUTED');
+  let reply;
+  await createServerGovernanceExecuteCommand({ createFeature: () => ({ serverGovernanceExecutionSafety: service }) }).execute({
+    guildId, user: { id: ownerId }, client: { guilds: { fetch: async () => fixture.guild } },
+    options: { getString: name => name === 'confirmation' ? approval.confirmation : null },
+    deferReply: async () => {}, editReply: async value => { reply = value; }
+  });
+  assert.match(reply, /PLAN_ALREADY_EXECUTED/);
+  const reconciliation = await act('reconcile');
+  assert.equal(reconciliation.reconciliationPlan.status, 'NO_CHANGES');
+  assert.equal(fixture.writes.length, 1);
+  assert.equal(transactionStore.listTransactions({ guildId })[0].pendingWrite, null);
+  const after = await adapter.readInventory({ guildId });
+  assert.equal(after.filter(row => row.owner === 'MANAGED_CANONICAL' && row.type === 'category').length, 16);
+  assert.equal(after.filter(row => row.owner === 'MANAGED_CANONICAL' && row.type !== 'category').length, 43);
+  assert.equal(after.filter(row => row.type === 'category' && row.canonicalKey?.startsWith('category:game:')).length, 10);
+  assertNoRemovalOrArchive(preview(after));
+  for (const group of ordering.ordering.groups) {
+    const ids = new Set(group.members.map(row => row.id));
+    assert.deepEqual(after.filter(row => ids.has(row.id)).sort(compareChannelPositions).map(row => row.id), [...ids]);
+  }
+  const withoutPositions = rows => rows.map(({ position, ...row }) => row);
+  assert.deepEqual(withoutPositions(after), withoutPositions(before));
+  for (const id of ['ticket', 'tempvoice']) assert.deepEqual(after.find(row => row.id === id), before.find(row => row.id === id));
+  assert.equal(compile(after, decisionStore.listDecisions({ guildId }), rolesByKey).status, 'NO_CHANGES');
+});
+
 test('B5 resolves shared-area role access and category inheritance from compiled permissions', async t => {
   const { guild, options, roles } = fakeGuild();
   const gateway = createDiscordGuildStructureMutationGateway(options);
@@ -177,6 +321,27 @@ test('B5 resolves shared-area role access and category inheritance from compiled
       assert.deepEqual(expected.permissionSummary, rows);
     });
   }
+});
+
+test('B2 saved-plan dry run rejects a category overwrite change using the executor permission preconditions', async () => {
+  const fixture = fakeGuild({ channels: canonicalChannels() });
+  const adapter = createDiscordGovernancePlanExecutionAdapter(fixture.options);
+  const freshRolesByKey = await adapter.readRolesByKey({ guildId });
+  const freshInventory = await adapter.readInventory({ guildId });
+  const category = freshInventory.find(resource => resource.canonicalKey === 'category:community');
+  const { expectedSnapshot, permission } = compile([], [], freshRolesByKey).operations.find(operation =>
+    operation.type === 'CREATE_CATEGORY' && operation.canonicalTargetKey === category.canonicalKey);
+  const operation = createApprovedOperation({ operationId: 'category-overwrite', type: 'UPDATE_PERMISSIONS',
+    resourceId: category.id, canonicalTargetKey: category.canonicalKey, currentSnapshot: category, expectedSnapshot, permission });
+  const plan = createApprovedGovernancePlan({ guildId, inventoryFingerprint: inventoryFingerprint(freshInventory),
+    desiredStateFingerprint: desiredStateFingerprint(desiredState), decisionSetFingerprint: decisionSetFingerprint([]), operations: [operation] });
+  const result = await dryRunWithExecutionPreconditions({ guildId, planRecord: { plan, storageStatus: 'ACTIVE' },
+    freshInventory, freshRolesByKey, currentDesiredState: desiredState, currentDecisions: [] }, adapter.resolveExpectedState);
+  assert.equal(result.planFingerprint, plan.planFingerprint);
+  assert.equal(result.status, 'BLOCKED');
+  assert.deepEqual(result.blockers, ['GOVERNANCE_CATEGORY_MAINTENANCE_REQUIRED:category-overwrite']);
+  assert.equal(result.writes, 0);
+  assert.deepEqual(await adapter.readInventory({ guildId }), freshInventory);
 });
 
 test('B5 keeps ticket instances, TempVoice and system channels; unknown and user-managed extras require review', async () => {
@@ -244,4 +409,20 @@ test('B5 preserves a protected channel even when its name matches a canonical ch
   }, {
     owner: 'SYSTEM_PROTECTED', actions: [['KEEP', 'protected_runtime_or_ticket']], hasDeleteBlocker: true
   }, 'Name-based recognition must not erase system protection');
+});
+
+test('a previously approved DELETE no longer compiles after Discord assigns a system channel', async () => {
+  const retired = fakeChannel({ id: 'retired', name: 'Retired', type: ChannelType.GuildText, position: 100 });
+  const fixture = fakeGuild({ channels: [...canonicalChannels(), retired], classifications: {
+    [retired.id]: { owner: 'MANAGED_CANONICAL', lifecycle: 'deprecated' }
+  } });
+  const before = await fixture.inventory();
+  const approvedDelete = decision(before.find(row => row.id === retired.id), 'DELETE');
+  assert.ok(compile(before, [approvedDelete]).operations.some(row => row.type === 'DELETE_CHANNEL' && row.resourceId === retired.id));
+  fixture.guild.systemChannelId = retired.id;
+  const after = await fixture.inventory();
+  assert.equal(after.find(row => row.id === retired.id).owner, 'SYSTEM_PROTECTED');
+  const protectedPlan = compile(after, [approvedDelete]);
+  assert.ok(protectedPlan.blockedReasons.includes(`PROTECTED_DESTRUCTIVE_TARGET:${retired.id}`));
+  assert.deepEqual(protectedPlan.operations, []);
 });

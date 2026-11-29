@@ -7,9 +7,17 @@ const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const { dashboardWritesEnabled, getCookieSigningSecret } = require('./dashboardSecurityConfig');
 const { createDashboardGovernanceExecution, snowflake } = require('./governance-execution');
+const { createGovernanceWorkflow } = require('./governance-workflow');
+const { createGovernanceApproval } = require('./governance-approval');
+const { getServerGovernanceConfiguration } = require('../../src/core/serverGovernanceConfiguration');
 const PORT = process.env.API_PORT || process.env.PORT || 4000;
 const SERVE_WEB = process.env.DASHBOARD_SERVE_WEB === 'true';
-function createDashboardApp({ db = require('./db'), discord = require('./discord'), previewCommunityLayout = require('./community-preview').previewCommunityLayout, fetch = globalThis.fetch, governanceExecution, canExecuteGovernanceWrites = dashboardWritesEnabled } = {}) {
+function governanceWritesEnabled() {
+  const { governanceEnabled, executionEnabled } = getServerGovernanceConfiguration();
+  return dashboardWritesEnabled() && governanceEnabled && executionEnabled;
+}
+
+function createDashboardApp({ db = require('./db'), discord = require('./discord'), previewCommunityLayout = require('./community-preview').previewCommunityLayout, fetch = globalThis.fetch, governanceExecution, governanceWorkflow, canExecuteGovernanceWrites = governanceWritesEnabled } = {}) {
 const {
   getBotStatus,
   getGuildChannels,
@@ -27,10 +35,12 @@ const API_URL = process.env.DASHBOARD_API_URL || `http://localhost:${PORT}`;
 const SESSION_COOKIE = 'dcos_session';
 const OAUTH_STATE_COOKIE = 'dcos_oauth_state';
 const pendingStates = new Map();
+const cookieSigningSecret = getCookieSigningSecret();
+const governanceApproval = createGovernanceApproval({ secret: cookieSigningSecret });
 
 app.use(cors({ origin: WEB_URL, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
-app.use(cookieParser(getCookieSigningSecret()));
+app.use(cookieParser(cookieSigningSecret));
 
 function getSessionId(req) {
   return req.signedCookies[SESSION_COOKIE] || null;
@@ -306,21 +316,56 @@ app.post('/api/guilds/:guildId/governance-execution', requireSession, asyncRoute
   }
   if (!canExecuteGovernanceWrites()) return res.status(403).json({ ok: false, error: 'dashboard_read_only' });
   const guildId = req.params.guildId, actorId = req.session.user?.id;
-  const { confirmation, deleteConfirmation } = req.body || {};
+  const { confirmation, deleteConfirmation, planFingerprint, approvalProof } = req.body || {};
   if (!snowflake(guildId) || !snowflake(actorId) || typeof confirmation !== 'string' || confirmation.length > 128 ||
       (deleteConfirmation !== undefined && (typeof deleteConfirmation !== 'string' || deleteConfirmation.length > 128))) {
     return res.status(400).json({ ok: false, error: 'invalid_governance_request' });
   }
   try {
     if (!await requireManageableGuild(req, res, guildId)) return;
+    if (!governanceApproval.verify(approvalProof, { guildId, actorId, sessionId: getSessionId(req), planFingerprint, confirmation, deleteConfirmation })) {
+      return res.status(403).json({ ok: false, error: 'governance_approval_required' });
+    }
     const service = governanceExecution ?? createDashboardGovernanceExecution({ request: discord.discordFetch });
-    const receipt = await service.execute({ guildId, actorId, confirmation, deleteConfirmation });
+    const receipt = await service.execute({ guildId, actorId, confirmation, deleteConfirmation, planFingerprint });
     const code = receipt.finalVerification?.code || null;
     const status = code === 'FEATURE_DISABLED' || code === 'GOVERNANCE_AUTHORIZATION_REQUIRED' ? 403 : receipt.status === 'SUCCEEDED' ? 200 : 409;
     return res.status(status).json({ ok: status === 200, status: receipt.status, transactionId: receipt.transactionId, planFingerprint: receipt.planFingerprint, code });
   } catch (error) {
     const denied = error.code === 'GOVERNANCE_AUTHORIZATION_REQUIRED';
     return res.status(denied ? 403 : 503).json({ ok: false, error: denied ? 'governance_authorization_required' : 'governance_outcome_unconfirmed' });
+  }
+}));
+
+app.post('/api/guilds/:guildId/governance-workflow', requireSession, asyncRoute(async (req, res) => {
+  if (req.get('origin') !== new URL(WEB_URL).origin || !req.is('application/json')) {
+    return res.status(403).json({ ok: false, error: 'governance_origin_rejected' });
+  }
+  const guildId = req.params.guildId, actorId = req.session.user?.id;
+  const input = req.body || {}, { action } = input;
+  if (!snowflake(guildId) || !snowflake(actorId) || !['inspect', 'reconcile', 'receipt', 'decide', 'compile', 'verify', 'dry-run', 'approval'].includes(action)) {
+    return res.status(400).json({ ok: false, error: 'invalid_governance_request' });
+  }
+  if (['decide', 'compile', 'verify', 'approval'].includes(action) && !canExecuteGovernanceWrites()) {
+    return res.status(403).json({ ok: false, error: 'dashboard_read_only' });
+  }
+  try {
+    if (!await requireManageableGuild(req, res, guildId)) return;
+    const perform = governanceWorkflow ?? createGovernanceWorkflow({ request: discord.discordFetch });
+    const result = await perform({ guildId, actorId, action, input });
+    if (action === 'approval') {
+      const approvalProof = governanceApproval.issue({ ...result, guildId, actorId, sessionId: getSessionId(req) });
+      res.set('Cache-Control', 'no-store');
+      return res.json({ ...result, ok: true, guildId, approvalProof });
+    }
+    return res.json({ ...result, ok: true, guildId, readOnly: !canExecuteGovernanceWrites() });
+  } catch (error) {
+    const code = error.code;
+    const status = {
+      GOVERNANCE_AUTHORIZATION_REQUIRED: 403, invalid_governance_decision: 400, invalid_governance_transaction: 400,
+      invalid_governance_action: 400, governance_plan_changed: 409, EXECUTION_LOCKED: 409, governance_transaction_not_found: 404
+    }[code];
+    return res.status(status || 503).json({ ok: false, error: status ? code : 'governance_workflow_unavailable' });
   }
 }));
 
